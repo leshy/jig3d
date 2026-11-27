@@ -120,6 +120,13 @@ def _split_faces(polys, n, d, part_list, sign=1.0):
 class Laid(Mesh):
     """Laid-shell CSG mesher with hidden-face culling, per-line cost, and overlap/overhang warnings."""
 
+    def _state_key(self) -> tuple:
+        return (
+            tuple(id(x) for x in self.puts),
+            tuple(sorted(self.cut_of.items())),
+            id(self.palette),
+        )
+
     def digest(self) -> str:
         extra = [([], repr(self.palette.rgb_table().tolist())), ([], "laid")]
         if self.cut_of:
@@ -127,6 +134,9 @@ class Laid(Mesh):
         return _plane.digest(self.puts + extra, self.lo, self.hi)
 
     def plan(self):
+        key = self._state_key()
+        if getattr(self, "_plan_cache_key", None) == key:
+            return self._plan_cache
         parts = []
         for pl, _ in self.puts:
             got = [q for q in (_part(x, self.lo, self.hi) for x in pl) if q is not None]
@@ -143,7 +153,10 @@ class Laid(Mesh):
                     and (c not in cut_of or i in cut_of[c])
                     and _meets(parts[c][1], parts[i][1])
                 ]
-        return parts, cuts
+        res = (parts, cuts)
+        self._plan_cache = res
+        self._plan_cache_key = self._state_key()
+        return res
 
     def _lay(self, i, removers, parts, later, memo=None):
         if memo is not None:
@@ -229,6 +242,10 @@ class Laid(Mesh):
         )
 
     def shells(self, without=(), planned=None, only=None, memo=None):
+        use_cache = not without and only is None and memo is None
+        key = self._state_key() if use_cache else None
+        if use_cache and getattr(self, "_shells_cache_key", None) == key:
+            return self._shells_cache
         parts, cuts = planned or self.plan()
         cut_of = self.cut_of
         later = {
@@ -263,6 +280,9 @@ class Laid(Mesh):
                 mine = sorted(mine + list(all_flush))
                 mesh, keep, _, _ = self._lay(i, mine, parts, later, memo)
             out.append((i, (*mesh[:3], mesh[3][keep]), mine, warn_flush))
+        if use_cache:
+            self._shells_cache = out
+            self._shells_cache_key = self._state_key()
         return out
 
     def mesh(self, dtype=np.float32):
@@ -287,11 +307,11 @@ class Laid(Mesh):
 
     def cost(self) -> dict[tuple[str, int], int]:
         """Return `{(file, line): triangles}` summing to total laid triangles."""
-        planned, memo = self.plan(), {}
+        planned = self.plan()
         parts, _ = planned
         later = {j: [] for j in range(len(self.puts))}
         out: dict[tuple[str, int], int] = defaultdict(int)
-        for i, (pos, _, _, tri), rs, _ in self.shells(planned=planned, memo=memo):
+        for i, (pos, _, _, tri), rs, _ in self.shells(planned=planned):
             mine = [(N, D) for N, D, *_ in parts[i][0]]
             alone = self._lay(i, [], parts, later)
             have = {}

@@ -6,9 +6,11 @@ from collections import defaultdict
 from contextlib import contextmanager
 import hashlib
 import importlib.util
+import json
 import math
 import os
 from pathlib import Path
+import struct
 import sys
 
 import numpy as np
@@ -57,6 +59,17 @@ def _about_y(at, turn):
     return (lambda parts: _rigid(parts, R, at_v)), (lambda v: R @ np.asarray(v, float) + at_v), R, at_v
 
 
+def _canonical_float(value: float) -> float:
+    fv = float(value) + 0.0
+    return 0.0 if fv == 0.0 else fv
+
+
+def _canonical_array(arr, decimals: int = 5) -> np.ndarray:
+    out = np.round(np.asarray(arr, dtype=np.float64), decimals)
+    out[out == 0.0] = 0.0
+    return out.astype("<f4")
+
+
 class Model(Features):
     """Stateful procedural model builder passed as `p` into `def model(p, **knobs):` (or `def shape(p):`)."""
 
@@ -70,7 +83,30 @@ class Model(Features):
         self.triangles: int | None = None  # optional budget
         self.hinges: dict = {}
         self._poses: list[tuple] = []  # (name, part_xf, pt_xf, R, t)
+        self._mesh_epoch: int = 0
+        self._mesh_cache: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
+        self._mesh_cache_key_stored: tuple | None = None
+        self._csg_cache = None
+        self._csg_cache_key: tuple | None = None
         self._features_init()
+
+    def _invalidate_mesh(self) -> None:
+        self._mesh_epoch += 1
+        self._mesh_cache = None
+        self._mesh_cache_key_stored = None
+        self._csg_cache = None
+        self._csg_cache_key = None
+
+    def _mesh_cache_key(self) -> tuple:
+        return (
+            self._mesh_epoch,
+            bool(self.laid),
+            self.pinned,
+            id(self.palette),
+            tuple(id(x) for x in self.statements),
+            tuple(id(x) for x in self.sculpts),
+            tuple(id(x) for x in self.painted),
+        )
 
     def _state(self, kind, solid, paint=None, **options):
         parts = solid.parts if hasattr(solid, "parts") else solid
@@ -80,6 +116,7 @@ class Model(Features):
         line = getattr(solid, "line", None) or (f.f_code.co_filename, f.f_lineno)
         options["poses"] = tuple(name for name, *_ in self._poses)
         self.statements.append((kind, parts, paint, options, line))
+        self._invalidate_mesh()
 
     def put(self, solid_or_cage, material, smooth: bool = False):
         """Draw a hard-surface `Solid` (or list of Solids) OR an organic `QuadCage` in `material`."""
@@ -101,6 +138,7 @@ class Model(Features):
             copies = [x._xf(R, t) for x in copies]
         for x in copies:
             self.sculpts.append((x, material, smooth, line))
+        self._invalidate_mesh()
         return copies[0]
 
     def cut(self, solid, role=None, mouth=0.0, of=None):
@@ -135,6 +173,7 @@ class Model(Features):
             for _, _, sp, R_p, _ in reversed(self._poses):
                 na, nm_vec = sp(na), R_p @ nm_vec
             self.named.append((nm, na, nm_vec, sz))
+        self._invalidate_mesh()
 
     @contextmanager
     def pose(self, name, hinge=None, turn=(0, 0), at=0.0, slide=None):
@@ -172,6 +211,7 @@ class Model(Features):
     def box(self, lo, hi):
         """Pin the CSG bounding box to `lo..hi`."""
         self.pinned = (tuple(lo), tuple(hi))
+        self._invalidate_mesh()
 
     def _csg_mesh_obj(self):
         if not self.statements:
@@ -207,11 +247,19 @@ class Model(Features):
             m.cut_of = {c: frozenset(i for p in targets for i in by_part[p]) for c, targets in cut_of.items()}
         return painted(m, self.painted)
 
-    def build_mesh(self):
-        """Compile all CSG solids and QuadCage sculpts into `(pos f32, nor f32, mat_ids u16, tri u32)`."""
+    def _get_csg_mesh_obj(self):
+        key = self._mesh_cache_key()
+        if self._csg_cache_key == key:
+            return self._csg_cache
+        csg = self._csg_mesh_obj()
+        self._csg_cache = csg
+        self._csg_cache_key = self._mesh_cache_key()
+        return csg
+
+    def _compile_mesh(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         pos_list, nor_list, pnt_list, tri_list = [], [], [], []
         base = 0
-        csg = self._csg_mesh_obj()
+        csg = self._get_csg_mesh_obj()
         if csg is not None:
             p, n, q, t = csg.mesh()
             if len(t):
@@ -237,22 +285,97 @@ class Model(Features):
             np.concatenate(tri_list).astype(np.uint32),
         )
 
-    def digest(self) -> str:
-        """Deterministic content hash of the compiled geometry & materials."""
-        pos, nor, pnt, tri = self.build_mesh()
-        h = hashlib.sha1(b"jig-v1")
-        h.update(np.round(pos, 5).tobytes())
-        h.update(np.round(nor, 5).tobytes())
-        h.update(pnt.tobytes())
-        h.update(tri.tobytes())
+    def _cached_mesh(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        key = self._mesh_cache_key()
+        if self._mesh_cache is not None and self._mesh_cache_key_stored == key:
+            return self._mesh_cache
+        self._mesh_cache = None
+        self._mesh_cache_key_stored = None
+        mesh = self._compile_mesh()
+        post_key = self._mesh_cache_key()
+        if self._csg_cache is not None:
+            self._csg_cache_key = post_key
+        self._mesh_cache = mesh
+        self._mesh_cache_key_stored = post_key
+        return mesh
+
+    def build_mesh(self):
+        """Compile all CSG solids and QuadCage sculpts into `(pos f32, nor f32, mat_ids u16, tri u32)`."""
+        pos, nor, pnt, tri = self._cached_mesh()
+        return pos.copy(), nor.copy(), pnt.copy(), tri.copy()
+
+    def digest(
+        self,
+        mesh: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None,
+        *,
+        vertex_colors: bool = False,
+        export_mode: str | None = None,
+    ) -> str:
+        """Deterministic content hash of compiled geometry, resolved used materials, slots, and export mode."""
+        if export_mode is None:
+            mode = "vertex_colors" if vertex_colors else "pbr"
+        else:
+            if vertex_colors and export_mode != "vertex_colors":
+                raise ValueError(f"conflicting export_mode={export_mode!r} and vertex_colors=True")
+            mode = str(export_mode)
+
+        pos, nor, pnt, tri = self._cached_mesh() if mesh is None else mesh
+        pos_a = np.asarray(pos, dtype=np.float32).reshape(-1, 3)
+        nor_a = np.asarray(nor, dtype=np.float32).reshape(-1, 3)
+        pnt_a = np.asarray(pnt, dtype=np.uint16).reshape(-1)
+        tri_a = np.asarray(tri, dtype=np.uint32).reshape(-1, 3)
+
+        used_ids = sorted({int(x) for x in np.unique(pnt_a[tri_a])} - {0}) if len(tri_a) else []
+        canon_ids = sorted(used_ids, key=lambda mid: self.palette.material_of(mid).name)
+        remap = np.zeros(int(pnt_a.max()) + 1 if len(pnt_a) else 1, dtype="<u2")
+        mat_records = []
+        for canon_idx, mid in enumerate(canon_ids, start=1):
+            remap[mid] = canon_idx
+            mat = self.palette.material_of(mid)
+            mat_records.append(
+                {
+                    "name": mat.name,
+                    "rgb": [int(mat.rgb[0]), int(mat.rgb[1]), int(mat.rgb[2])],
+                    "metallic": _canonical_float(mat.metallic),
+                    "roughness": _canonical_float(mat.roughness),
+                    "emissive": bool(mat.emissive),
+                    "emissive_strength": _canonical_float(mat.emissive_strength),
+                    "alpha": _canonical_float(mat.alpha),
+                    "double_sided": bool(mat.double_sided),
+                }
+            )
+        canon_pnt = remap[pnt_a] if len(pnt_a) else np.zeros((0,), dtype="<u2")
+
+        h = hashlib.sha1(b"jig-v2")
+        h.update(struct.pack("<III", len(pos_a), len(tri_a), len(self.named)))
+        h.update(b"\0pos")
+        h.update(_canonical_array(pos_a, 5).tobytes())
+        h.update(b"\0nor")
+        h.update(_canonical_array(nor_a, 5).tobytes())
+        h.update(b"\0mat")
+        h.update(canon_pnt.astype("<u2").tobytes())
+        h.update(b"\0tri")
+        h.update(tri_a.astype("<u4").tobytes())
+        h.update(b"\0slots")
         for nm, a, m, sz in self.named:
-            h.update(nm.encode() + np.round(a, 5).tobytes() + np.round(m, 5).tobytes() + np.round(sz, 5).tobytes())
+            nm_b = nm.encode("utf-8")
+            h.update(struct.pack("<I", len(nm_b)) + nm_b)
+            h.update(_canonical_array(a, 5).tobytes())
+            h.update(_canonical_array(m, 5).tobytes())
+            h.update(_canonical_array(sz, 5).tobytes())
+        h.update(b"\0meta")
+        meta_json = json.dumps(
+            {"export_mode": mode, "materials": mat_records},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        h.update(meta_json)
         return h.hexdigest()[:16]
 
     def cost(self) -> dict[tuple[str, int], int]:
         """Per-source-line triangle counts across both CSG puts and QuadCage sculpts."""
         out: dict[tuple[str, int], int] = defaultdict(int)
-        csg = self._csg_mesh_obj()
+        csg = self._get_csg_mesh_obj()
         if csg is not None and hasattr(csg, "cost"):
             for k, v in csg.cost().items():
                 out[k] += v
@@ -265,14 +388,15 @@ class Model(Features):
         return dict(out)
 
     def warnings(self) -> list[tuple[tuple[str, int], str]]:
-        csg = self._csg_mesh_obj()
+        csg = self._get_csg_mesh_obj()
         if csg is not None and hasattr(csg, "warnings"):
             return csg.warnings()
         return []
 
     def describe_lines(self, line: int | None = None) -> list[str]:
         """Human/agent-readable breakdown of size, triangles, materials, slots, warnings, and faces."""
-        pos, _, pnt, tri = self.build_mesh()
+        mesh = self._cached_mesh()
+        pos, _, pnt, tri = mesh
         lo, hi = pos.min(0).astype(float), pos.max(0).astype(float)
         size = hi - lo
         if line is not None:
@@ -294,7 +418,7 @@ class Model(Features):
         budget_str = f" / budget {self.triangles:,}" if self.triangles else ""
         rows = [
             f"size {size[0]:.3f} x {size[1]:.3f} x {size[2]:.3f} m   bounds [{lo[0]:.3f}..{hi[0]:.3f}, {lo[1]:.3f}..{hi[1]:.3f}, {lo[2]:.3f}..{hi[2]:.3f}]",
-            f"triangles {len(tri):,}{budget_str} ({'laid' if self.laid else 'welded'})   digest {self.digest()}",
+            f"triangles {len(tri):,}{budget_str} ({'laid' if self.laid else 'welded'})   digest {self.digest(mesh=mesh)}",
             "by material:  " + "  ".join(f"{k} {v:,}" for k, v in sorted(roles.items(), key=lambda kv: -kv[1])),
         ]
         cost_items = sorted(self.cost().items(), key=lambda kv: -kv[1])

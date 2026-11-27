@@ -119,6 +119,8 @@ class Features:
             for tr, n, d in copies:
                 self.painted.append(("face", (tr, n, d, host), role))
             f.role = role
+        if hasattr(self, "_invalidate_mesh"):
+            self._invalidate_mesh()
 
     def _mouthed(self, cutter, mouth, s0=None):
         from .words import Solid, _part
@@ -149,6 +151,8 @@ class Features:
                     self.painted.append(("cut", c.parts, role))
                 else:
                     self.painted.append(("cut_of", (c.parts, host_roles), role))
+            if hasattr(self, "_invalidate_mesh"):
+                self._invalidate_mesh()
         return part
 
     def _place(self, place, fn):

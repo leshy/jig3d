@@ -217,7 +217,8 @@ def render_view(
     """
     t0 = time.time()
     m, vname, mod = run_script(script_path, variant=variant, palette=palette)
-    pos, nor, pnt, tri = m.build_mesh()
+    mesh = m.build_mesh()
+    pos, nor, pnt, tri = mesh
     t_build = time.time() - t0
 
     lo, hi = pos.min(0).astype(float), pos.max(0).astype(float)
@@ -233,7 +234,7 @@ def render_view(
         by_mat[nm] = by_mat.get(nm, 0) + 1
     costly = "  ".join(f"{k} {v:,}" for k, v in sorted(by_mat.items(), key=lambda kv: -kv[1])[:8])
 
-    main_bytes = glb_mod.pack_glb(pos, nor, pnt, tri, m.palette, name=vname, slots=m.named, digest=m.digest())
+    main_bytes = glb_mod.pack_glb(pos, nor, pnt, tri, m.palette, name=vname, slots=m.named, digest=m.digest(mesh=mesh))
     main_doc, main_bin = glb_mod.read_glb_parts(main_bytes)
 
     out = Path(out_path) if out_path else Path("out") / f"{vname}.png"

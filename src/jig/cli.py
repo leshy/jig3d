@@ -56,7 +56,8 @@ def cmd_build(args: argparse.Namespace) -> int:
     targets = list(variants) if args.all else [args.variant or next(iter(variants))]
     for vname in targets:
         m, resolved, _ = run_script(script, variant=vname, palette=args.palette, laid=(False if args.welded else None))
-        pos, nor, pnt, tri = m.build_mesh()
+        mesh = m.build_mesh()
+        pos, nor, pnt, tri = mesh
         data = glb_mod.pack_glb(
             pos,
             nor,
@@ -65,7 +66,7 @@ def cmd_build(args: argparse.Namespace) -> int:
             m.palette,
             name=resolved,
             slots=m.named,
-            digest=m.digest(),
+            digest=m.digest(mesh=mesh, vertex_colors=args.vertex_colors),
             vertex_colors=args.vertex_colors,
         )
         if args.out and len(targets) == 1:
