@@ -60,7 +60,7 @@ def _about_y(at, turn):
 class Model(Features):
     """Stateful procedural model builder passed as `p` into `def model(p, **knobs):` (or `def shape(p):`)."""
 
-    def __init__(self, laid: bool = True, palette: Palette | None = None, overrides: str | Path | dict | None = None):
+    def __init__(self, laid: bool = True, palette: Palette | None = None, overrides: str | os.PathLike | dict | None = None):
         self.laid = laid
         self.palette = palette if palette is not None else Palette(overrides=overrides)
         self.statements: list[tuple] = []  # (kind, parts, paint, options, (file, line))
@@ -362,7 +362,7 @@ def script_variants(mod, default_name: str) -> dict[str, dict]:
 def run_script(
     path: str | os.PathLike,
     variant: str | None = None,
-    palette: str | Path | dict | None = None,
+    palette: str | os.PathLike | dict | None = None,
     laid: bool | None = None,
 ) -> tuple[Model, str, object]:
     """Execute a model script's `model(p, **knobs)` (or `shape(p, **knobs)`) and return `(Model, variant_name, mod)`."""

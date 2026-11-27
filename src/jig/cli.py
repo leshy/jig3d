@@ -202,6 +202,10 @@ def cmd_materials(_args: argparse.Namespace) -> int:
     for tname, overrides in THEMES.items():
         summary = "built-in defaults" if not overrides else " ".join(f"{k}={v}" for k, v in list(overrides.items())[:5]) + " ..."
         print(f"  {tname:<14} {summary}")
+    print(
+        "\nJSON palette files (--palette/--theme FILE.json) map role names to '#rrggbb' or "
+        "{rgb, metallic, roughness, emissive, emissive_strength, alpha, double_sided}."
+    )
     return 0
 
 
@@ -229,7 +233,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--out", help="Output .glb path (or directory with --all)")
     p.add_argument("--variant", help="Variant name from VARIANTS/PIECES")
     p.add_argument("--all", action="store_true", help="Build all variants defined in the script")
-    p.add_argument("--theme", "--palette", dest="palette", help="Built-in theme name (default, light, dark, industrial, warm) or JSON palette override file")
+    p.add_argument(
+        "--theme",
+        "--palette",
+        dest="palette",
+        help="Built-in theme name (default, light, dark, industrial, warm) or JSON palette file (name -> '#rrggbb' or PBR material spec object)",
+    )
     p.add_argument("--welded", action="store_true", help="Force welded CSG instead of laid shells")
     p.add_argument("--vertex-colors", action="store_true", help="Emit single-primitive COLOR_0 glTF instead of PBR materials")
     p.set_defaults(fn=cmd_build)
@@ -238,9 +247,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("script", help="Path to model .py script")
     p.add_argument("-o", "--out", help="Output PNG path (default out/<variant>.png)")
     p.add_argument("--variant", help="Variant name")
-    p.add_argument("--theme", "--palette", dest="palette", help="Built-in theme name (default, light, dark, industrial, warm) or JSON palette file")
+    p.add_argument(
+        "--theme",
+        "--palette",
+        dest="palette",
+        help="Built-in theme name (default, light, dark, industrial, warm) or JSON palette file (name -> '#rrggbb' or PBR material spec object)",
+    )
     p.add_argument("--themes", action="store_true", help="Add a bottom comparison strip across all built-in themes")
-    p.add_argument("--palettes", help="Comma-separated theme names and/or JSON palette files to compare in an extra bottom strip")
+    p.add_argument(
+        "--palettes",
+        help="Comma-separated theme names and/or JSON palette files (hex or PBR material specs) to compare in an extra bottom strip",
+    )
     p.add_argument("--at", action="append", type=_parse_vec3, help="Close-up focus X,Y,Z (repeatable, up to 2)")
     p.add_argument("--beside", action="append", help="Reference/family .py or .glb model(s) to show alongside (repeatable)")
     p.add_argument("--scale", action="store_true", help="Show a 1.75 m human silhouette and 1 m bar for real-world scale")
@@ -257,7 +274,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--size", type=int, default=900, help="Tile pixel size (default 900)")
     p.add_argument("--slots", action="store_true", help="Draw declared slot:<name> markers")
     p.add_argument("--scale", action="store_true", help="Include a 1.75 m human silhouette and 1 m bar for real-world scale")
-    p.add_argument("--theme", "--palette", dest="palette", help="Built-in theme name or JSON palette override for .py inputs")
+    p.add_argument(
+        "--theme",
+        "--palette",
+        dest="palette",
+        help="Built-in theme name or JSON palette file (hex or PBR material specs) for .py inputs",
+    )
     p.add_argument("-o", "--out", help="Output PNG path")
     p.set_defaults(fn=cmd_look)
 
@@ -265,7 +287,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("script", help="Path to model .py script")
     p.add_argument("line", nargs="?", type=int, help="Optional source line number to inspect individual face dimensions")
     p.add_argument("--variant", help="Variant name")
-    p.add_argument("--theme", "--palette", dest="palette", help="Built-in theme name or JSON palette override file")
+    p.add_argument(
+        "--theme",
+        "--palette",
+        dest="palette",
+        help="Built-in theme name or JSON palette file (hex or PBR material specs)",
+    )
     p.set_defaults(fn=cmd_describe)
 
     p = sub.add_parser("cost", help="Show triangle cost per source line, sorted descending")

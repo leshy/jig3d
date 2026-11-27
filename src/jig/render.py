@@ -352,11 +352,21 @@ def render_view(
         if pal_entries:
             n_pal = len(pal_entries)
             pal_tile_w = 1800 // n_pal
+            used_mids = sorted(int(x) for x in np.unique(pnt))
             for idx, pf in enumerate(pal_entries):
                 pf_str = str(pf)
                 label = pf_str if pf_str in THEMES else Path(pf).stem
                 tpal = Palette(overrides=pf, extra=getattr(mod, "MATERIALS", None))
-                tb = glb_mod.pack_glb(pos, nor, pnt, tri, tpal, name=f"{vname}_{label}")
+                remap = np.arange((used_mids[-1] if used_mids else 0) + 1, dtype=np.uint16)
+                for mat_id in used_mids:
+                    if mat_id == 0:
+                        continue
+                    orig_mat = m.palette.material_of(mat_id)
+                    if orig_mat.name in tpal:
+                        remap[mat_id] = tpal.id_of(orig_mat.name)
+                    else:
+                        remap[mat_id] = tpal.register(orig_mat)
+                tb = glb_mod.pack_glb(pos, nor, remap[pnt], tri, tpal, name=f"{vname}_{label}")
                 tdoc, tbin = glb_mod.read_glb_parts(tb)
                 tile_glb = tmp_p / f"pal_{idx}.glb"
                 tile_glb.write_bytes(glb_mod.merge_glbs([(tdoc, [tbin], (-mid[0], -lo[1], -mid[2]), 0.0)]))

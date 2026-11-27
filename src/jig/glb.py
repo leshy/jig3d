@@ -210,6 +210,9 @@ def pack_glb(
         doc["images"] = images
     if textures:
         doc["textures"] = textures
+    extensions_used = sorted({ext for m in materials for ext in m.get("extensions", {})})
+    if extensions_used:
+        doc["extensionsUsed"] = extensions_used
 
     js = json.dumps(doc, separators=(",", ":")).encode("utf-8")
     js += b" " * ((-len(js)) % 4)
@@ -387,7 +390,9 @@ def merge_glbs(items: list[tuple[dict, list[bytes], tuple[float, float, float], 
                     if k.endswith("Texture") and isinstance(v, dict):
                         v["index"] = sh("textures", v["index"])
                         v.pop("extensions", None)
-            nm.pop("extensions", None)
+            exts = nm.pop("extensions", None)
+            if isinstance(exts, dict) and "KHR_materials_emissive_strength" in exts:
+                nm["extensions"] = {"KHR_materials_emissive_strength": exts["KHR_materials_emissive_strength"]}
             out["materials"].append(nm)
         for mesh in g.get("meshes", []):
             prims = []
@@ -428,6 +433,9 @@ def merge_glbs(items: list[tuple[dict, list[bytes], tuple[float, float, float], 
     while len(blob) % 4:
         blob.append(0)
     out["buffers"] = [{"byteLength": len(blob)}]
+    extensions_used = sorted({ext for m in out["materials"] for ext in m.get("extensions", {})})
+    if extensions_used:
+        out["extensionsUsed"] = extensions_used
     doc = {k: v for k, v in out.items() if v != []}
     js = json.dumps(doc, separators=(",", ":")).encode("utf-8")
     js += b" " * ((-len(js)) % 4)

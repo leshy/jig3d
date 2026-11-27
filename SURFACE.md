@@ -113,5 +113,5 @@ Optional module-level constants in a `.py` script:
 - `VARIANTS = {"name_a": dict(...), "name_b": dict(...)}` — multi-variant export (`jig build --all`)
 - `LAID = True` (default `True`; set `False` for welded CSG)
 - `MATERIALS = {"custom": Material(...)}` — register custom named PBR materials
-- `PALETTE = "dark"` or `PALETTE = {"body": "#d0d4d8", "accent": "#2e9ad6"}` (or pass `--theme light|dark|industrial|warm|my_palette.json` on CLI, and `--themes` in `jig view` to compare all built-in themes) — override material colours cleanly without editing geometry
+- `PALETTE = "dark"` or `PALETTE = {"body": "#d0d4d8", "signal": {"rgb": "#ff0027", "emissive": True, "emissive_strength": 2.0}}` (or pass `--theme` / `--palette` with a built-in theme `light|dark|industrial|warm` or a JSON palette file on CLI, and `--themes` / `--palettes` in `jig view` to compare) — override built-in roles or define custom PBR roles without editing geometry. JSON palette entries accept either `"#rrggbb"` strings or objects with `{rgb, metallic, roughness, emissive, emissive_strength, alpha, double_sided}` (`rgb` accepts `"#rrggbb"` or `[r, g, b]`; partial objects on built-in roles preserve unspecified fields; new custom roles require `rgb` and use `Material` defaults for omitted fields).
 - `EYE = 1.7` / `CLOSE = [(x, y, z), (x, y, z)]` — customize `jig view` cameras
