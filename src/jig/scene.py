@@ -179,22 +179,15 @@ class Model(Features):
         if self.pinned:
             lo, hi = self.pinned
         else:
-            far = [(tuple(float(e == a) * s for e in range(3)), 50.0, True, None) for a in range(3) for s in (-1.0, 1.0)]
-            pts = np.array(
-                [
-                    q
-                    for kind, parts, paint, _, _ in self.statements
-                    if paint is not None
-                    for part in parts
-                    for _, f in _plane._faces(
-                        _plane._dedup([(tuple(float(c) for c in n), float(d), st, None) for n, d, st, *_ in part] + far)
-                    )
-                    for q in f
-                ]
+            got = _plane.bounds(
+                part
+                for _, parts, paint, _, _ in self.statements
+                if paint is not None
+                for part in parts
             )
-            if not len(pts):
+            if got is None:
                 return None
-            lo, hi = pts.min(0), pts.max(0)
+            lo, hi = got
         m = (_lay.Laid if self.laid else _lay.Mesh)(lo, hi, palette=self.palette)
         by_part: dict = {}
         cut_of: dict = {}

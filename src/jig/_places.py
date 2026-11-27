@@ -180,7 +180,7 @@ def _islands(t, ks):
 
 def faces_of(solid, part=None, islands=False):
     """Every flat face of `solid` meshed alone, grouped by plane (or disconnected islands)."""
-    pos, _, _, tri = _plane.mesh([(solid.parts, 1)], (-_plane.BIG / 2,) * 3, (_plane.BIG / 2,) * 3)
+    pos, _, _, tri = _plane.mesh_solid(solid.parts)
     t = pos[tri].astype(float)
     if not len(t):
         return []

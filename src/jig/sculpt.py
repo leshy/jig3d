@@ -652,7 +652,7 @@ def project_cage(target, cage: QuadCage, offset=0.0, relief_fn=None) -> QuadCage
         pos, _, _, tri = target.to_mesh("body", _DummyPal())
         tris = pos[tri].astype(np.float64)
     elif isinstance(target, Solid):
-        pos, _, _, tri = _plane.mesh([(target.parts, 1)], (-_plane.BIG / 2,) * 3, (_plane.BIG / 2,) * 3)
+        pos, _, _, tri = _plane.mesh_solid(target.parts)
         tris = pos[tri].astype(np.float64)
     else:
         tris = np.asarray(target, dtype=np.float64).reshape(-1, 3, 3)

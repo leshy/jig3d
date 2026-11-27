@@ -710,12 +710,12 @@ def bolt(across, proud=None, sides=6) -> Solid:
 
 def tris(solid: Solid) -> int:
     """Triangle count of `solid` meshed alone."""
-    return len(_plane.mesh([(solid.parts, 1)], (-_plane.BIG / 2,) * 3, (_plane.BIG / 2,) * 3)[3])
+    return len(_plane.mesh_solid(solid.parts)[3])
 
 
 def volume(solid: Solid) -> float:
     """Signed volume (m^3) of `solid` meshed alone."""
-    pos, _, _, tri = _plane.mesh([(solid.parts, 1)], (-_plane.BIG / 2,) * 3, (_plane.BIG / 2,) * 3)
+    pos, _, _, tri = _plane.mesh_solid(solid.parts)
     if not len(tri):
         return 0.0
     a, b, c = (pos[tri[:, k]].astype(float) for k in range(3))

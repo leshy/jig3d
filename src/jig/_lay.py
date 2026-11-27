@@ -42,8 +42,8 @@ class Mesh:
             extra.append(([], repr(sorted((c, sorted(ts)) for c, ts in self.cut_of.items()))))
         return _plane.digest(self.puts + extra, self.lo, self.hi)
 
-    def mesh(self):
-        return _plane.mesh(self.puts, self.lo, self.hi, palette=self.palette, cut_of=self.cut_of or None)
+    def mesh(self, dtype=np.float32):
+        return _plane.mesh(self.puts, self.lo, self.hi, palette=self.palette, cut_of=self.cut_of or None, dtype=dtype)
 
 
 def _part(planes, lo, hi):
@@ -53,7 +53,8 @@ def _part(planes, lo, hi):
         e[a] = 1.0
         pl += [((-e[0], -e[1], -e[2]), -float(lo[a]), False, None), (tuple(e), float(hi[a]), True, None)]
     pl = _plane._dedup(pl)
-    faces = _plane._faces(pl)
+    ext, ctr = _plane._box_quad(lo, hi)
+    faces = _plane._faces(pl, extent=ext, center=ctr)
     if not faces:
         return None
     pts = np.array([p for _, f in faces for p in f])
@@ -155,6 +156,7 @@ class Laid(Mesh):
             self.lo,
             self.hi,
             palette=self.palette,
+            dtype=_plane._work_dtype(self.lo, self.hi),
         )
         tri, box = mesh[3], parts[i][1]
         keep = np.ones(len(tri), bool)
@@ -263,7 +265,7 @@ class Laid(Mesh):
             out.append((i, (*mesh[:3], mesh[3][keep]), mine, warn_flush))
         return out
 
-    def mesh(self):
+    def mesh(self, dtype=np.float32):
         pos, nor, pnt, tri, base = [], [], [], [], 0
         for _, (p, n, q, t), *_ in self.shells():
             if not len(t):
@@ -275,10 +277,10 @@ class Laid(Mesh):
             tri.append(back.reshape(-1, 3) + base)
             base += len(used)
         if not pos:
-            return _plane.mesh([], self.lo, self.hi, palette=self.palette)
+            return _plane.mesh([], self.lo, self.hi, palette=self.palette, dtype=dtype)
         return (
-            np.concatenate(pos).astype(np.float32),
-            np.concatenate(nor).astype(np.float32),
+            np.concatenate(pos).astype(dtype),
+            np.concatenate(nor).astype(dtype),
             np.concatenate(pnt).astype(np.uint16),
             np.concatenate(tri).astype(np.uint32),
         )
@@ -360,7 +362,7 @@ class Laid(Mesh):
                     tris.append((i, self.puts[i][1], t, n / k, float(n @ t[0] / k)))
 
         for i, *_ in shells:
-            alone = _plane.mesh([self.puts[i]], self.lo, self.hi, palette=self.palette)
+            alone = _plane.mesh([self.puts[i]], self.lo, self.hi, palette=self.palette, dtype=_plane._work_dtype(self.lo, self.hi))
             ts = alone[0][alone[3]].astype(float)
             if not len(ts):
                 continue

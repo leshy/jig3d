@@ -344,6 +344,13 @@ def painted(m, paints):
                 for n, d, *_ in q:
                     h.update(np.round(np.append(n, d), 9).tobytes())
     key = h.hexdigest()
-    m.mesh = lambda: repaint(orig_mesh(), paints, m.palette)
+    def _painted_mesh(dtype=np.float32):
+        from . import _plane
+
+        work_dt = _plane._work_dtype(m.lo, m.hi)
+        p, n, q, t = repaint(orig_mesh(dtype=work_dt), paints, m.palette)
+        return p.astype(dtype), n.astype(dtype), q, t
+
+    m.mesh = _painted_mesh
     m.digest = lambda: hashlib.sha1((orig_digest() + key).encode()).hexdigest()[:16]
     return m

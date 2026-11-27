@@ -15,6 +15,7 @@ from .materials import Palette
 EPS = 1e-7
 TINY = 1e-10
 BIG = 100.0
+MAX_EXTENT = 1e6
 MESHER_VERSION = 1
 
 # Counters of the last `mesh()` call for diagnostics/testing.
@@ -63,21 +64,39 @@ def _area(poly):
     return (x * x + y * y + z * z) ** 0.5 / 2
 
 
-def _quad(n, d):
+def _quad(n, d, extent=BIG, center=None):
     a = (1.0, 0.0, 0.0) if abs(n[0]) < 0.9 else (0.0, 1.0, 0.0)
     u = _cross(n, a)
     k = _dot(u, u) ** 0.5
     u = (u[0] / k, u[1] / k, u[2] / k)
     v = _cross(n, u)
-    c = (n[0] * d, n[1] * d, n[2] * d)
+    if center is None:
+        c = (n[0] * d, n[1] * d, n[2] * d)
+    else:
+        shift = d - _dot(center, n)
+        c = (center[0] + n[0] * shift, center[1] + n[1] * shift, center[2] + n[2] * shift)
     return [
-        tuple(c[i] + BIG * (su * u[i] + sv * v[i]) for i in range(3))
+        tuple(c[i] + extent * (su * u[i] + sv * v[i]) for i in range(3))
         for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))
     ]
 
 
+def _box_quad(lo, hi):
+    """Return `(extent, center)` for an initial clipping quad strictly enclosing `lo..hi`.
+
+    Small boxes inside `0.9 * BIG` keep `(BIG, None)` so floating-point paths stay bit-identical.
+    """
+    r_sq = sum(max(abs(float(lo[i])), abs(float(hi[i]))) ** 2 for i in range(3))
+    if r_sq <= (0.9 * BIG) ** 2:
+        return BIG, None
+    center = tuple((float(lo[i]) + float(hi[i])) * 0.5 for i in range(3))
+    diag = sum((float(hi[i]) - float(lo[i])) ** 2 for i in range(3)) ** 0.5
+    return max(BIG, diag + 1.0), center
+
+
 def _same_plane(a, b, sign=1.0):
-    return all(abs(a[0][i] - sign * b[0][i]) < 1e-7 for i in range(3)) and abs(a[1] - sign * b[1]) < 1e-7
+    tol = max(1e-7, 1e-9 * max(abs(a[1]), abs(b[1])))
+    return all(abs(a[0][i] - sign * b[0][i]) < 1e-7 for i in range(3)) and abs(a[1] - sign * b[1]) < tol
 
 
 def _dedup(planes):
@@ -88,19 +107,141 @@ def _dedup(planes):
     return out
 
 
-def _faces(planes):
-    """A convex part's faces: `(plane_index, polygon)`; `[]` for an empty or flat part."""
+def _maybe_bounded(planes) -> bool:
+    if len(planes) < 4:
+        return False
+    for a in range(3):
+        if not (any(p[0][a] > 1e-9 for p in planes) and any(p[0][a] < -1e-9 for p in planes)):
+            return False
+    return True
+
+
+def _faces_at(planes, extent, center=None, check_clip=False):
     out = []
+    clipped = False
+    limit_sq = (0.95 * extent) ** 2
     for k, (n, d, *_) in enumerate(planes):
-        poly = _quad(n, d)
+        poly = _quad(n, d, extent, center)
         for j, (m, e, *_) in enumerate(planes):
             if j != k:
                 poly = _clip(poly, m, e)
                 if len(poly) < 3:
                     break
         if _area(poly) > TINY:
+            if check_clip and not clipped:
+                if center is None:
+                    c = (n[0] * d, n[1] * d, n[2] * d)
+                else:
+                    shift = d - _dot(center, n)
+                    c = (center[0] + n[0] * shift, center[1] + n[1] * shift, center[2] + n[2] * shift)
+                for p in poly:
+                    dx, dy, dz = p[0] - c[0], p[1] - c[1], p[2] - c[2]
+                    if dx * dx + dy * dy + dz * dz >= limit_sq:
+                        clipped = True
+                        break
             out.append((k, poly))
-    return out if len(out) >= 4 else []
+    return (out if len(out) >= 4 else []), clipped
+
+
+def _faces_bounded(planes):
+    """Compute faces of a convex part without artificial clipping when bounded.
+
+    Returns `(faces, is_bounded)`. Unbounded plane sets return `(faces_at_BIG, False)`.
+    """
+    if len(planes) < 4:
+        return [], False
+    if not _maybe_bounded(planes):
+        faces, _ = _faces_at(planes, BIG, None, check_clip=False)
+        return faces, False
+    max_d = max((abs(p[1]) for p in planes), default=0.0)
+    ext = BIG if max_d <= 0.4 * BIG else max(BIG, 4.0 * max_d)
+    while True:
+        faces, clipped = _faces_at(planes, ext, None, check_clip=True)
+        if not clipped:
+            return faces, True
+        if ext >= MAX_EXTENT:
+            fallback, _ = _faces_at(planes, BIG, None, check_clip=False)
+            return fallback, False
+        ext *= 4.0
+
+
+def _faces(planes, extent=None, center=None):
+    """A convex part's faces: `(plane_index, polygon)`; `[]` for an empty or flat part."""
+    if extent is not None:
+        faces, _ = _faces_at(planes, extent, center, check_clip=False)
+        return faces
+    faces, _ = _faces_bounded(planes)
+    return faces
+
+
+def _far_planes(half_extent=BIG / 2):
+    return [
+        (tuple(float(e == a) * s for e in range(3)), float(half_extent), True, None)
+        for a in range(3)
+        for s in (-1.0, 1.0)
+    ]
+
+
+def bounds(parts_list, fallback_half=BIG / 2):
+    """Return `(lo, hi)` float64 arrays enclosing an iterable of convex plane-lists, or `None` if empty.
+
+    Bounded parts are measured at full scale without artificial clipping; unbounded plane sets
+    (e.g. `slab`, `half`) are clipped against `±fallback_half` expanded to cover any bounded parts.
+    """
+    pts = []
+    unbounded = []
+    for part in parts_list:
+        pl = _dedup([(tuple(float(c) for c in n), float(d), st, None) for n, d, st, *_ in part])
+        faces, is_bounded = _faces_bounded(pl)
+        if is_bounded:
+            for _, f in faces:
+                pts.extend(f)
+        elif pl:
+            unbounded.append(pl)
+
+    if unbounded:
+        if pts:
+            arr = np.asarray(pts, dtype=float)
+            lo_b, hi_b = arr.min(0), arr.max(0)
+            half = max(float(fallback_half), float(np.abs(lo_b).max()), float(np.abs(hi_b).max()))
+        else:
+            half = float(fallback_half)
+        far = _far_planes(half)
+        ext, ctr = _box_quad((-half,) * 3, (half,) * 3)
+        for pl in unbounded:
+            for _, f in _faces(_dedup(pl + far), extent=ext, center=ctr):
+                pts.extend(f)
+
+    if not pts:
+        return None
+    arr = np.asarray(pts, dtype=float)
+    return arr.min(0), arr.max(0)
+
+
+def _work_dtype(lo, hi):
+    """Use float32 for small boxes (<= 16 m, bit-identical to legacy) and float64 for larger scales."""
+    return np.float32 if max(max(abs(float(a)), abs(float(b))) for a, b in zip(lo, hi)) <= 16.0 else np.float64
+
+
+def solid_bounds(parts):
+    """Return `(lo, hi)` enclosing `parts` with margin, preserving `(-BIG/2, BIG/2)` for small solids."""
+    half = BIG / 2
+    got = bounds(parts, fallback_half=half)
+    if got is None:
+        return (-half, -half, -half), (half, half, half)
+    lo, hi = got
+    if all(-16.0 <= lo[i] and hi[i] <= 16.0 for i in range(3)):
+        return (-half, -half, -half), (half, half, half)
+    span = max(float(hi[i] - lo[i]) for i in range(3))
+    pad = max(1.0, 0.01 * span)
+    return tuple(float(lo[i]) - pad for i in range(3)), tuple(float(hi[i]) + pad for i in range(3))
+
+
+def mesh_solid(parts):
+    """Mesh a standalone solid's parts with auto-sized bounds (float32 when small, float64 when large)."""
+    lo, hi = solid_bounds(parts)
+    small = lo == (-BIG / 2,) * 3 and hi == (BIG / 2,) * 3
+    return mesh([(parts, 1)], lo, hi, dtype=(np.float32 if small else np.float64))
 
 
 def _split(poly, planes):
@@ -155,9 +296,10 @@ def _union(a, b, n):
                 for k in range(len(poly)):
                     e0, e1 = _sub(poly[k], poly[k - 1]), _sub(poly[(k + 1) % len(poly)], poly[k])
                     t = _dot(_cross(e0, e1), n)
-                    if t < -1e-12:
+                    tol = 1e-12 * max(1.0, (_dot(e0, e0) * _dot(e1, e1)) ** 0.5)
+                    if t < -tol:
                         return None
-                    if t > 1e-12 or _dot(e0, e1) < 0:
+                    if t > tol or _dot(e0, e1) < 0:
                         out.append(poly[k])
                 return out if len(out) >= 3 else None
     return None
@@ -199,10 +341,10 @@ def _merge(frags, n):
     return frags
 
 
-def mesh(puts, lo, hi, palette: Palette | None = None, cut_of=None):
+def mesh(puts, lo, hi, palette: Palette | None = None, cut_of=None, dtype=np.float32):
     """Mesh `puts` (`[(convex_parts, material_or_None)]`) inside box `lo..hi`.
 
-    Returns `(positions (n, 3) f32, normals (n, 3) f32, mat_ids (n,) u16, triangles (m, 3) u32)`.
+    Returns `(positions (n, 3) dtype, normals (n, 3) dtype, mat_ids (n,) u16, triangles (m, 3) u32)`.
     """
     WORK.update(pairs=0, splits=0, unions=0)
     pal = palette if palette is not None else Palette()
@@ -213,6 +355,7 @@ def mesh(puts, lo, hi, palette: Palette | None = None, cut_of=None):
         e = [0.0, 0.0, 0.0]
         e[a] = 1.0
         bound += [((-e[0], -e[1], -e[2]), -float(lo[a]), False, None), (tuple(e), float(hi[a]), True, None)]
+    ext, ctr = _box_quad(lo, hi)
 
     parts = []  # (rank, mat_id_or_None, planes, faces, box, put_idx)
     for put_idx, (parts_of, paint) in enumerate(puts):
@@ -225,7 +368,7 @@ def mesh(puts, lo, hi, palette: Palette | None = None, cut_of=None):
                 for n, d, strict, smooth in planes
             ]
             planes = _dedup(planes + bound)
-            faces = _faces(planes)
+            faces = _faces(planes, extent=ext, center=ctr)
             if faces:
                 parts.append((len(parts), mat_id, planes, faces, _box([p for _, f in faces for p in f]), put_idx))
 
@@ -372,8 +515,8 @@ def mesh(puts, lo, hi, palette: Palette | None = None, cut_of=None):
                     tri += [(base, base + j, base + j + 1) for j in range(1, len(f) - 1)]
 
     return (
-        np.array(pos, np.float32).reshape(-1, 3),
-        np.array(nor, np.float32).reshape(-1, 3),
+        np.array(pos, dtype).reshape(-1, 3),
+        np.array(nor, dtype).reshape(-1, 3),
         np.array(pnt, np.uint16),
         np.array(tri, np.uint32).reshape(-1, 3),
     )
