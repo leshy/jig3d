@@ -53,14 +53,22 @@ def pack_glb(
     slots: list[tuple] | None = None,
     digest: str | None = None,
     vertex_colors: bool = False,
+    pbr_vertex_colors: bool = False,
 ) -> bytes:
     """Serialize `(pos, nor, mat_ids, tri)` into deterministic binary glTF 2.0 (`.glb`) bytes.
 
     By default emits one primitive per material with full PBR `metallicRoughness`, emissive
     (with 1x1 white `emissiveTexture` so f3d renders glow lit), and alpha blend for glass,
     plus `slot:<name>` empty nodes for every declared `p.slot(...)`.
-    With `vertex_colors=True`, emits a single primitive carrying sRGB `COLOR_0` attributes.
+    With `vertex_colors=True`, emits a single primitive carrying normalized `u8` sRGB `COLOR_0`
+    attributes and no glTF `materials`.
+    With `pbr_vertex_colors=True`, emits multi-material PBR primitives that also carry normalized
+    `u8` sRGB `COLOR_0` (`[r, g, b, 255]`) on every primitive, with `baseColorFactor` RGB set to
+    `[1.0, 1.0, 1.0, alpha]` so `baseColorFactor * COLOR_0` does not double-darken.
     """
+    if vertex_colors and pbr_vertex_colors:
+        raise ValueError("cannot combine vertex_colors=True and pbr_vertex_colors=True")
+
     pos = np.asarray(pos, dtype=np.float32).reshape(-1, 3)
     nor = np.asarray(nor, dtype=np.float32).reshape(-1, 3)
     mat_ids = np.asarray(mat_ids, dtype=np.uint16).reshape(-1)
@@ -153,11 +161,21 @@ def pack_glb(
                 "POSITION": add_acc(p_u, "VEC3", 5126, target=34962, bounds=True),
                 "NORMAL": add_acc(n_u, "VEC3", 5126, target=34962),
             }
+            if pbr_vertex_colors:
+                c_u = np.empty((len(p_u), 4), dtype=np.uint8)
+                c_u[:, :3] = mat.rgb
+                c_u[:, 3] = 255
+                attrs["COLOR_0"] = add_acc(c_u, "VEC4", 5121, target=34962, norm=True)
             if mat.emissive and white_tex_idx is not None:
                 uv = np.full((len(p_u), 2), 0.5, dtype="<f4")
                 attrs["TEXCOORD_0"] = add_acc(uv, "VEC2", 5126, target=34962)
             mat_idx = len(materials)
-            materials.append(mat.gltf_dict(emissive_texture_index=white_tex_idx if mat.emissive else None))
+            materials.append(
+                mat.gltf_dict(
+                    emissive_texture_index=white_tex_idx if mat.emissive else None,
+                    vertex_color_albedo=pbr_vertex_colors,
+                )
+            )
             primitives.append(
                 {
                     "attributes": attrs,

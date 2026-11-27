@@ -309,14 +309,24 @@ class Model(Features):
         mesh: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None,
         *,
         vertex_colors: bool = False,
+        pbr_vertex_colors: bool = False,
         export_mode: str | None = None,
     ) -> str:
         """Deterministic content hash of compiled geometry, resolved used materials, slots, and export mode."""
+        if vertex_colors and pbr_vertex_colors:
+            raise ValueError("cannot combine vertex_colors=True and pbr_vertex_colors=True")
         if export_mode is None:
-            mode = "vertex_colors" if vertex_colors else "pbr"
+            if pbr_vertex_colors:
+                mode = "pbr+vertex_colors"
+            elif vertex_colors:
+                mode = "vertex_colors"
+            else:
+                mode = "pbr"
         else:
             if vertex_colors and export_mode != "vertex_colors":
                 raise ValueError(f"conflicting export_mode={export_mode!r} and vertex_colors=True")
+            if pbr_vertex_colors and export_mode != "pbr+vertex_colors":
+                raise ValueError(f"conflicting export_mode={export_mode!r} and pbr_vertex_colors=True")
             mode = str(export_mode)
 
         pos, nor, pnt, tri = self._cached_mesh() if mesh is None else mesh

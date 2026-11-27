@@ -115,3 +115,8 @@ Optional module-level constants in a `.py` script:
 - `MATERIALS = {"custom": Material(...)}` — register custom named PBR materials
 - `PALETTE = "dark"` or `PALETTE = {"body": "#d0d4d8", "signal": {"rgb": "#ff0027", "emissive": True, "emissive_strength": 2.0}}` (or pass `--theme` / `--palette` with a built-in theme `light|dark|industrial|warm` or a JSON palette file on CLI, and `--themes` / `--palettes` in `jig view` to compare) — override built-in roles or define custom PBR roles without editing geometry. JSON palette entries accept either `"#rrggbb"` strings or objects with `{rgb, metallic, roughness, emissive, emissive_strength, alpha, double_sided}` (`rgb` accepts `"#rrggbb"` or `[r, g, b]`; partial objects on built-in roles preserve unspecified fields; new custom roles require `rgb` and use `Material` defaults for omitted fields).
 - `EYE = 1.7` / `CLOSE = [(x, y, z), (x, y, z)]` — customize `jig view` cameras
+
+`jig build` export modes (mutually exclusive):
+- Default: one primitive per material with full glTF 2.0 PBR materials (`baseColorFactor`, `metallicFactor`, `roughnessFactor`, `alphaMode`, `doubleSided`, `emissiveFactor`, `KHR_materials_emissive_strength`) and no `COLOR_0`.
+- `--vertex-colors`: single primitive with normalized `u8` VEC4 sRGB `COLOR_0` (`[r, g, b, 255]`) and no glTF `materials`.
+- `--pbr-vertex-colors`: multi-material PBR primitives that also carry normalized `u8` VEC4 sRGB `COLOR_0` (`[r, g, b, 255]`) on every primitive, with `baseColorFactor` set to `[1.0, 1.0, 1.0, alpha]` so `baseColorFactor * COLOR_0` avoids double-darkening while preserving material names, metallic/roughness, glass alpha blend, and emissive metadata.

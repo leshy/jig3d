@@ -46,13 +46,27 @@ class Material:
     alpha: float = 1.0
     double_sided: bool = False
 
-    def gltf_dict(self, emissive_texture_index: int | None = None) -> dict:
-        """Convert to a glTF 2.0 material object."""
+    def gltf_dict(
+        self,
+        emissive_texture_index: int | None = None,
+        *,
+        vertex_color_albedo: bool = False,
+    ) -> dict:
+        """Convert to a glTF 2.0 material object.
+
+        With `vertex_color_albedo=True`, `baseColorFactor` uses `[1.0, 1.0, 1.0, alpha]` so
+        glTF 2.0 multiplication with `COLOR_0` preserves albedo without double-darkening.
+        """
         lin = srgb_to_linear(self.rgb)
+        base_color = (
+            [1.0, 1.0, 1.0, float(self.alpha) + 0.0]
+            if vertex_color_albedo
+            else [lin[0], lin[1], lin[2], float(self.alpha) + 0.0]
+        )
         mat: dict = {
             "name": self.name,
             "pbrMetallicRoughness": {
-                "baseColorFactor": [lin[0], lin[1], lin[2], float(self.alpha) + 0.0],
+                "baseColorFactor": base_color,
                 "metallicFactor": float(self.metallic) + 0.0,
                 "roughnessFactor": float(self.roughness) + 0.0,
             },

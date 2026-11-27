@@ -58,6 +58,11 @@ def cmd_build(args: argparse.Namespace) -> int:
         m, resolved, _ = run_script(script, variant=vname, palette=args.palette, laid=(False if args.welded else None))
         mesh = m.build_mesh()
         pos, nor, pnt, tri = mesh
+        export_mode = (
+            "pbr+vertex_colors"
+            if args.pbr_vertex_colors
+            else ("vertex_colors" if args.vertex_colors else "pbr")
+        )
         data = glb_mod.pack_glb(
             pos,
             nor,
@@ -66,8 +71,9 @@ def cmd_build(args: argparse.Namespace) -> int:
             m.palette,
             name=resolved,
             slots=m.named,
-            digest=m.digest(mesh=mesh, vertex_colors=args.vertex_colors),
+            digest=m.digest(mesh=mesh, export_mode=export_mode),
             vertex_colors=args.vertex_colors,
+            pbr_vertex_colors=args.pbr_vertex_colors,
         )
         if args.out and len(targets) == 1:
             out_path = Path(args.out)
@@ -241,7 +247,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Built-in theme name (default, light, dark, industrial, warm) or JSON palette file (name -> '#rrggbb' or PBR material spec object)",
     )
     p.add_argument("--welded", action="store_true", help="Force welded CSG instead of laid shells")
-    p.add_argument("--vertex-colors", action="store_true", help="Emit single-primitive COLOR_0 glTF instead of PBR materials")
+    color_mode = p.add_mutually_exclusive_group()
+    color_mode.add_argument(
+        "--vertex-colors",
+        action="store_true",
+        help="Emit single-primitive sRGB COLOR_0 glTF without PBR materials",
+    )
+    color_mode.add_argument(
+        "--pbr-vertex-colors",
+        action="store_true",
+        help="Emit multi-material PBR primitives with sRGB COLOR_0 (baseColorFactor RGB=1.0, alpha preserved)",
+    )
     p.set_defaults(fn=cmd_build)
 
     p = sub.add_parser("view", help="Render a multi-angle workshop contact sheet via f3d")
