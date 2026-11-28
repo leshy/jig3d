@@ -7,21 +7,24 @@ from math import pi
 
 import numpy as np
 
+from ._features import Part
 from ._places import Face, Frame, around, floor, frame
-from .glb import pack_glb, write_glb
-from .materials import BUILTIN_MATERIALS, THEMES, Material, Palette
+from .glb import bounds_of_gltf, extract_slots, pack_glb, read_glb_parts, write_glb
+from .materials import BUILTIN_MATERIALS, THEMES, Material, Palette, load_palette_overrides
 from .metrics import measure, measure_file
-from .scene import Model, load_script, run_script
+from .scene import Model, PlacedPut, load_script, run_script, script_variants
 from .sculpt import QuadCage, project_cage
 from .solid import (
     Shape,
     annulus,
     between,
     bevelled,
+    contains,
     cyl,
     flat_poly,
     frustum,
     half,
+    hull_parts,
     plane,
     prism,
     revolved,
@@ -78,6 +81,8 @@ __all__ = [
     "bolt",
     # Extra half-space primitives
     "plane",
+    "contains",
+    "hull_parts",
     "sym",
     "slab",
     "half",
@@ -93,6 +98,7 @@ __all__ = [
     "flat_poly",
     "bevelled",
     # Places & frames
+    "Part",
     "Frame",
     "Face",
     "frame",
@@ -103,14 +109,20 @@ __all__ = [
     "project_cage",
     # Model & materials & export
     "Model",
+    "PlacedPut",
     "Material",
     "Palette",
+    "load_palette_overrides",
     "BUILTIN_MATERIALS",
     "THEMES",
     "run_script",
     "load_script",
+    "script_variants",
     "pack_glb",
     "write_glb",
+    "read_glb_parts",
+    "extract_slots",
+    "bounds_of_gltf",
     # Measurement
     "tris",
     "volume",

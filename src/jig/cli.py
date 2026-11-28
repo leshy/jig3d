@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import sys
 import time
@@ -216,6 +217,39 @@ def cmd_materials(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_slots(args: argparse.Namespace) -> int:
+    fp = Path(args.file)
+    if fp.suffix == ".py":
+        m, _, _ = run_script(fp, variant=args.variant)
+        raw = [
+            (
+                nm,
+                [round(float(c), 6) + 0.0 for c in at],
+                [round(float(c), 6) + 0.0 for c in nor],
+                [round(float(c), 6) + 0.0 for c in sz],
+            )
+            for nm, at, nor, sz in m.named
+        ]
+    else:
+        doc, _ = glb_mod.load_gltf_doc(fp)
+        raw = glb_mod.extract_slots(doc)
+    if args.json:
+        payload = [
+            {"name": nm, "at": list(at), "normal": list(nor), "size": list(sz)}
+            for nm, at, nor, sz in raw
+        ]
+        print(json.dumps(payload, indent=2))
+    else:
+        if not raw:
+            print("(no slots)")
+        for nm, at, nor, sz in raw:
+            print(
+                f"  {nm:<14} at ({at[0]:.3f}, {at[1]:.3f}, {at[2]:.3f})  "
+                f"normal ({nor[0]:.2f}, {nor[1]:.2f}, {nor[2]:.2f})  size {sz[0]:.3f} x {sz[1]:.3f}"
+            )
+    return 0
+
+
 def cmd_new(args: argparse.Namespace) -> int:
     dest = Path(args.path)
     if dest.suffix != ".py":
@@ -337,6 +371,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("materials", help="List built-in PBR materials")
     p.set_defaults(fn=cmd_materials)
+
+    p = sub.add_parser("slots", help="List declared attachment slots from a .py script or .glb/.gltf file")
+    p.add_argument("file", help="Path to .py model script or .glb/.gltf file")
+    p.add_argument("--variant", help="Variant name for .py inputs")
+    p.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
+    p.set_defaults(fn=cmd_slots)
 
     p = sub.add_parser("new", help="Create a starter model script")
     p.add_argument("path", help="Destination .py path")

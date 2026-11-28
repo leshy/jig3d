@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from contextlib import contextmanager
+from dataclasses import dataclass
 import hashlib
 import importlib.util
 import json
@@ -19,6 +20,7 @@ from . import _lay, _places, _plane
 from ._features import Features, painted
 from .materials import Palette
 from .sculpt import QuadCage
+from .solid import contains as _solid_contains
 
 _PKG_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -83,6 +85,36 @@ def _canonical_array(arr, decimals: int = 5) -> np.ndarray:
     out = np.round(np.asarray(arr, dtype=np.float64), decimals)
     out[out == 0.0] = 0.0
     return out.astype("<f4")
+
+
+@dataclass(frozen=True)
+class PlacedPut:
+    """One world-space half-space statement resolved from `Model.resolved_puts()`.
+
+    - `index`: 0-based statement order (later entries override earlier ones).
+    - `parts`: list of convex polyhedra, each a list of `(n, d, strict, smooth)` half-space planes.
+    - `material`: raw material spec passed to `p.put(...)`, or `None` for a boolean cut.
+    - `material_id`: resolved `uint16` palette ID (`>= 1`), or `None` for a cut.
+    - `material_name`: resolved canonical `Material.name`, or `None` for a cut.
+    - `cut_of`: for scoped cuts (`p.cut(..., of=...)`), `frozenset` of target `index` values; `None` for unscoped cuts or solids.
+    - `mark`: `True` for 0.3 mm proud `p.mark(...)` surface patches.
+    - `poses`: tuple of enclosing `with p.pose(...)` names.
+    - `line`: `(filename, lineno)` source provenance.
+    """
+
+    index: int
+    parts: list[list[tuple]]
+    material: object
+    material_id: int | None
+    material_name: str | None
+    cut_of: frozenset[int] | None
+    mark: bool
+    poses: tuple[str, ...]
+    line: tuple[str, int]
+
+    def contains(self, points, *, tol: float = 1e-9) -> np.ndarray:
+        """Test whether `(..., 3)` points lie inside this placed put's half-space `parts`."""
+        return _solid_contains(self.parts, points, tol=tol)
 
 
 class Model(Features):
@@ -265,6 +297,50 @@ class Model(Features):
         self.pinned = (tuple(lo), tuple(hi))
         self._invalidate_mesh()
 
+    def _resolve_cut_of(self) -> dict[int, frozenset[int]]:
+        by_part: dict = {}
+        cut_of: dict[int, tuple] = {}
+        for idx, (_, _, _, options, _) in enumerate(self.statements):
+            part = options.get("part")
+            if part is not None:
+                by_part.setdefault(part, []).append(idx)
+            if options.get("of") is not None:
+                cut_of[idx] = options["of"]
+        if not cut_of:
+            return {}
+        missing = [t for targets in cut_of.values() for t in targets if t not in by_part]
+        if missing:
+            raise ValueError(f"cut(of=...) target was not drawn in this model: {missing[0]!r}")
+        return {c: frozenset(i for p in targets for i in by_part[p]) for c, targets in cut_of.items()}
+
+    def resolved_puts(self) -> list[PlacedPut]:
+        """Return world-space placed half-space puts/cuts with resolved material IDs and scoped `cut_of` indices."""
+        resolved_cut_of = self._resolve_cut_of()
+        out: list[PlacedPut] = []
+        for idx, (_, parts, paint, options, line) in enumerate(self.statements):
+            if paint is None:
+                mat_id, mat_name = None, None
+            elif isinstance(paint, (int, np.integer)):
+                mat_id = int(paint)
+                mat_name = self.palette.name_of(mat_id)
+            else:
+                mat_id, mat = self.palette.resolve(paint)
+                mat_name = mat.name
+            out.append(
+                PlacedPut(
+                    index=idx,
+                    parts=parts,
+                    material=paint,
+                    material_id=mat_id,
+                    material_name=mat_name,
+                    cut_of=resolved_cut_of.get(idx),
+                    mark=bool(options.get("mark", False)),
+                    poses=tuple(options.get("poses", ())),
+                    line=line,
+                )
+            )
+        return out
+
     def _csg_mesh_obj(self):
         if not self.statements:
             return None
@@ -281,22 +357,12 @@ class Model(Features):
                 return None
             lo, hi = got
         m = (_lay.Laid if self.laid else _lay.Mesh)(lo, hi, palette=self.palette)
-        by_part: dict = {}
-        cut_of: dict = {}
-        for _, parts, paint, options, line in self.statements:
-            idx = len(m.puts)
-            part = options.get("part")
-            if part is not None:
-                by_part.setdefault(part, []).append(idx)
-            if options.get("of") is not None:
-                cut_of[idx] = options["of"]
+        for _, parts, paint, _, line in self.statements:
             m.puts.append((parts, paint))
             m.lines.append(line)
+        cut_of = self._resolve_cut_of()
         if cut_of:
-            missing = [t for targets in cut_of.values() for t in targets if t not in by_part]
-            if missing:
-                raise ValueError(f"cut(of=...) target was not drawn in this model: {missing[0]!r}")
-            m.cut_of = {c: frozenset(i for p in targets for i in by_part[p]) for c, targets in cut_of.items()}
+            m.cut_of = cut_of
         return painted(m, self.painted)
 
     def _get_csg_mesh_obj(self):

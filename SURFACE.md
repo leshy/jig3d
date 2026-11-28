@@ -30,7 +30,8 @@ lathe([(along, r), ...], sides, flat="+y")             # revolve around z; r=0 c
 sweep(section, path, closed=False, up=None)            # mitred, twist-free sweep
 ring(r, section, sides)           # closed torus/collar around z
 bolt(across, proud=None, sides=6) # hex/square fastener head
-hull(points)                      # convex hull of 3D points
+hull(points)                      # deterministic 3D convex hull (scales to 100-500+ points; deduplicates coplanar planes)
+hull_parts(points)                # low-level convex hull returning [[(n, d, strict, smooth), ...]]
 
 # Finishing & transforms (return Solid)
 .chamfer(b, where="shown")        # b scalar or (a, b) for "face1&face2"; "shown" skips seat
@@ -120,3 +121,83 @@ Optional module-level constants in a `.py` script:
 - Default: one primitive per material with full glTF 2.0 PBR materials (`baseColorFactor`, `metallicFactor`, `roughnessFactor`, `alphaMode`, `doubleSided`, `emissiveFactor`, `KHR_materials_emissive_strength`) and no `COLOR_0`.
 - `--vertex-colors`: single primitive with normalized `u8` VEC4 sRGB `COLOR_0` (`[r, g, b, 255]`) and no glTF `materials`.
 - `--pbr-vertex-colors`: multi-material PBR primitives that also carry normalized `u8` VEC4 sRGB `COLOR_0` (`[r, g, b, 255]`) on every primitive, with `baseColorFactor` set to `[1.0, 1.0, 1.0, alpha]` so `baseColorFactor * COLOR_0` avoids double-darkening while preserving material names, metallic/roughness, glass alpha blend, and emissive metadata.
+
+---
+
+## 6. Python Library API
+
+All library entry points are exported directly from top-level `jig` (`jig.__all__`) — external callers should never import private `jig._*` modules.
+
+```python
+import jig
+from jig import (
+    Model,
+    PlacedPut,
+    Part,
+    Material,
+    Palette,
+    BUILTIN_MATERIALS,
+    THEMES,
+    load_palette_overrides,
+    run_script,
+    load_script,
+    script_variants,
+    pack_glb,
+    write_glb,
+    read_glb_parts,
+    extract_slots,
+    bounds_of_gltf,
+    contains,
+    hull,
+    hull_parts,
+)
+```
+
+### `Model` & Inspection
+
+- `m = Model(laid=True, palette=None, overrides=None)` — construct a builder directly in Python (`overrides` accepts a theme name, dict, or JSON file path).
+- `m.palette: Palette` — mutable material table (`id_of`, `resolve`, `material_of`, `name_of`, `rgb_table()`, `items()`; index `0` is reserved for empty/cut, valid IDs start at `1`).
+- `m.statements: list[tuple]` — ordered world-space half-space statements `(kind, parts, paint, options, line)`:
+  - `kind: str` — `"put"` for `put` / `detail` / `cut` / `mark`
+  - `parts: list[list[tuple]]` — convex half-space polyhedra, each a list of `(unit_normal, offset, strict, smooth)` planes (`n @ p <= d` inside)
+  - `paint` — material spec (`str`, `(r, g, b)`, or `Material`) or `None` for a boolean cut
+  - `options: dict` — keys include `"poses"` (`tuple[str, ...]`), `"part"` (`Part` handle or internal placed-copy sentinel), optional `"of"` (target `Part` tuple for scoped cuts), and optional `"mark": True`
+  - `line: tuple[str, int]` — `(filename, lineno)` provenance
+- `m.resolved_puts() -> list[PlacedPut]` — public helper for voxelizers and inspection tools: resolves every entry in `m.statements` into a frozen `PlacedPut(index, parts, material, material_id, material_name, cut_of, mark, poses, line)` with scoped `p.cut(..., of=...)` targets mapped to `frozenset[int]` indices into the returned list. Each `PlacedPut` carries `material_name` (and `material_id`) and exposes `.contains(points, tol=1e-9)`.
+- `m.named: list[tuple]` — declared attachment slots `(name, at_xyz, normal_xyz, (w, h))`. Also inspectable from CLI via `jig slots <file.py|file.glb> [--json]`.
+- `m.build_mesh() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]` — compiles CSG solids (including `p.paint(...)` and `p.cut(..., role=...)` repaints) and `QuadCage` sculpts (cached across repeated calls until mutated) and returns fresh copies:
+  - `pos`: `(V, 3)` `float32` vertex positions (metres)
+  - `nor`: `(V, 3)` `float32` unit vertex normals
+  - `mat_ids`: `(V,)` `uint16` palette material IDs (`>= 1`)
+  - `tri`: `(T, 3)` `uint32` outward-wound triangle indices
+- **Mapping `build_mesh()` `mat_ids` back to role names & `Material`s** (without touching private `_csg_mesh_obj()`):
+  ```python
+  pos, nor, mat_ids, tri = m.build_mesh()
+  tri_mids = mat_ids[tri[:, 0]]  # per-triangle uint16 palette IDs (includes p.paint / p.cut(role=...) repaints)
+  id_to_role = {int(mid): m.palette.name_of(int(mid)) for mid in np.unique(tri_mids)}
+  id_to_mat = {int(mid): m.palette.material_of(int(mid)) for mid in np.unique(tri_mids)}
+  # Matches PlacedPut.material_name / PlacedPut.material_id from m.resolved_puts()
+  ```
+- `m.digest(mesh=None, *, vertex_colors=False, pbr_vertex_colors=False, export_mode=None) -> str` — deterministic 16-hex-char SHA-1 content hash covering compiled geometry, resolved used materials, slots, and export mode.
+
+### Half-Space Point Inclusion (`contains`)
+
+- `jig.contains(parts, points, *, tol=1e-9) -> np.ndarray` (also `jig.solid.contains(...)`, plus convenience methods `Shape.contains(points, tol=1e-9)`, `Solid.contains(points, tol=1e-9)`, and `PlacedPut.contains(points, tol=1e-9)`):
+  - Accepts `parts` as a raw `list[list[Plane]]` (e.g. `hull_parts(...)`, `m.statements[i][1]`) or any object exposing `.parts` (`Shape`, `Solid`, `PlacedPut`).
+  - Accepts `points` as array-like of shape `(..., 3)` (single point `(3,)`, point cloud `(N, 3)`, or 3D voxel grid `(X, Y, Z, 3)`); raises `ValueError` otherwise. Returns a `bool` `np.ndarray` of shape `points.shape[:-1]`.
+  - Half-space inclusion rule: a point `p` is inside a convex part iff every plane `(n, d, strict, smooth)` satisfies `n @ p < d - tol` when `strict` is truthy and `n @ p <= d + tol` when `strict` is falsy (opposing strict internal seam planes between convex parts of one solid are closed so multi-part decompositions like concave extrusions, bands, lofts, and lathes stay watertight). A point is inside `parts` iff it is inside at least one part (empty `parts` returns all `False`).
+  - Vectorized in NumPy with bounded working memory so 3D voxel grids (`32x32x32+`) evaluate fast without large intermediate copies.
+
+### Palettes & glTF Export / Readback
+
+- `load_palette_overrides(source)` — validates and loads `{role: "#rrggbb" | {rgb, metallic, roughness, emissive, emissive_strength, alpha, double_sided}}` from a built-in theme name (`THEMES`), dict, or JSON file path.
+- `pack_glb(pos, nor, mat_ids, tri, palette, *, name="model", slots=None, digest=None, vertex_colors=False, pbr_vertex_colors=False) -> bytes` — deterministic binary glTF 2.0 serializer supporting all three modes (default PBR, `vertex_colors=True` single-primitive sRGB `COLOR_0`, or `pbr_vertex_colors=True` multi-material PBR + sRGB `COLOR_0`).
+- `write_glb(path, data) -> int` — atomic `.glb` write returning byte length.
+- `read_glb_parts(data) -> tuple[dict, bytes]` — unpack `.glb` bytes into `(gltf_json_dict, bin_bytes)`.
+- `extract_slots(doc)` / `bounds_of_gltf(doc)` — read `slot:<name>` metadata or world-space `(lo, hi)` bounds from a glTF JSON document.
+
+### `hull(points)` & `hull_parts(points)`
+
+- Implemented via deterministic, scale- and translation-invariant 3D Quickhull in pure Python + NumPy (no external dependencies).
+- Scales smoothly to 100–500+ point clouds (typically `< 20 ms` for 300-point clouds), handles small (~0.01 m) and station-scale (>100 m) off-origin coordinates, tolerates duplicate points, and deduplicates coplanar facets into canonical, deterministically ordered half-space planes `(n, d, strict, smooth)`.
+- Degenerate inputs (`< 4` unique points, wrong shape, non-finite values, coincident, collinear, or coplanar 2D clouds) raise `ValueError`.

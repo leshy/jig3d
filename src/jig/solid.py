@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
 import math
 
 import numpy as np
@@ -31,6 +30,107 @@ def _span(axis, a0, a1):
     return [plane(_unit(a, -1), -a0, False), plane(_unit(a), a1)]
 
 
+def contains(parts, points, *, tol: float = 1e-9) -> np.ndarray:
+    """Test whether 3D points lie inside a half-space solid (`parts`, `Shape`, `Solid`, or `PlacedPut`).
+
+    `parts` may be a raw list of convex half-space plane lists (`list[list[Plane]]`) or any object
+    exposing `.parts` (`Shape`, `Solid`, `PlacedPut`).
+    `points` is array-like of shape `(..., 3)` (e.g. `(3,)`, `(N, 3)`, or 3D voxel grids `(X, Y, Z, 3)`).
+    Returns a `bool` `np.ndarray` of shape `points.shape[:-1]`.
+
+    A point `p` is inside a convex part iff for every plane `(n, d, strict, smooth)` in that part,
+    `n @ p < d - tol` when `strict` is truthy and `n @ p <= d + tol` when `strict` is falsy. Where
+    two parts of the same solid meet on an internal shared plane (`(n, d, True)` and `(-n, -d, True)`,
+    as in convex decompositions of concave extrusions, bands, lofts, lathes, and sweeps), the later
+    part's opposing strict plane is treated as non-strict so points on the internal seam are not lost.
+    A point is inside `parts` iff it is inside at least one part (empty `parts` returns all `False`).
+    """
+    pts = np.asarray(points, dtype=np.float64)
+    if pts.ndim < 1 or pts.shape[-1] != 3:
+        raise ValueError(f"contains: expected points with shape (..., 3), got {pts.shape}")
+    out_shape = pts.shape[:-1]
+    out_flat = np.zeros(pts.size // 3, dtype=bool)
+    raw_parts = parts.parts if hasattr(parts, "parts") else parts
+    if not isinstance(raw_parts, (list, tuple)):
+        raw_parts = list(raw_parts)
+    if not raw_parts or out_flat.size == 0:
+        return out_flat.reshape(out_shape)
+
+    P = np.ascontiguousarray(pts.reshape(-1, 3))
+    tol_f = float(tol)
+    max_elems = 262_144  # ~2 MB float64 scratch cap per batch
+    seen_strict: set[tuple[tuple[float, float, float], float]] = set()
+
+    for part in raw_parts:
+        if len(part) == 0:
+            out_flat[:] = True
+            break
+
+        if out_flat.any():
+            active = np.flatnonzero(~out_flat)
+            if active.size == 0:
+                break
+        else:
+            active = None
+
+        n_planes = len(part)
+        N_arr = np.empty((n_planes, 3), dtype=np.float64)
+        D_arr = np.empty(n_planes, dtype=np.float64)
+        S_arr = np.empty(n_planes, dtype=bool)
+        part_strict_keys: list[tuple[tuple[float, float, float], float]] = []
+
+        for k, pl in enumerate(part):
+            n, d, strict = pl[0], pl[1], bool(pl[2])
+            nx, ny, nz = float(n[0]), float(n[1]), float(n[2])
+            df = float(d)
+            if strict:
+                opp = (
+                    (round(-nx, 9) + 0.0, round(-ny, 9) + 0.0, round(-nz, 9) + 0.0),
+                    round(-df, 9) + 0.0,
+                )
+                if opp in seen_strict:
+                    strict = False
+                else:
+                    part_strict_keys.append(
+                        ((round(nx, 9) + 0.0, round(ny, 9) + 0.0, round(nz, 9) + 0.0), round(df, 9) + 0.0)
+                    )
+            N_arr[k, 0] = nx
+            N_arr[k, 1] = ny
+            N_arr[k, 2] = nz
+            D_arr[k] = df - tol_f if strict else df + tol_f
+            S_arr[k] = strict
+
+        seen_strict.update(part_strict_keys)
+
+        k0 = 0
+        while k0 < n_planes:
+            n_act = P.shape[0] if active is None else active.size
+            if n_act == 0:
+                break
+            step = max(1, max_elems // n_act)
+            k1 = min(n_planes, k0 + step)
+            P_cur = P if active is None else P[active]
+            vals = P_cur @ N_arr[k0:k1].T
+            D_sub = D_arr[k0:k1]
+            S_sub = S_arr[k0:k1]
+            if S_sub.all():
+                keep = (vals < D_sub).all(axis=1)
+            elif not S_sub.any():
+                keep = (vals <= D_sub).all(axis=1)
+            else:
+                keep = np.where(S_sub, vals < D_sub, vals <= D_sub).all(axis=1)
+            if active is None:
+                active = np.flatnonzero(keep)
+            else:
+                active = active[keep]
+            k0 = k1
+
+        if active is not None and active.size > 0:
+            out_flat[active] = True
+
+    return out_flat.reshape(out_shape)
+
+
 class Shape:
     """A solid represented as a union of convex half-space polyhedra (`parts`)."""
 
@@ -38,6 +138,10 @@ class Shape:
         self.parts = parts
 
     __array_ufunc__ = None
+
+    def contains(self, points, *, tol: float = 1e-9) -> np.ndarray:
+        """Test whether `(..., 3)` points lie inside this half-space solid."""
+        return contains(self.parts, points, tol=tol)
 
     def __and__(self, o):
         if not isinstance(o, Shape):
@@ -71,9 +175,9 @@ def slab(axis, a0, a1) -> Shape:
     return Shape([[plane(_unit(a, -1), -a0, False), plane(_unit(a), a1)]])
 
 
-def half(axis, sign, d) -> Shape:
-    """Half-space `sign * axis < d`."""
-    return Shape([[plane(_unit("xyz".index(axis), sign), d)]])
+def half(axis, sign, d, strict: bool = True) -> Shape:
+    """Half-space `sign * axis < d` (or `<= d` when `strict=False`)."""
+    return Shape([[plane(_unit("xyz".index(axis), sign), d, strict)]])
 
 
 def _poly_planes(axis, pts, smooth=None):
@@ -282,30 +386,497 @@ def flat_poly(pts, t=0.002) -> Shape:
 
 
 _HULLS: dict = {}
+_HULL_CACHE_LIMIT = 2048
+
+
+class _HullFace:
+    __slots__ = ("fid", "v0", "v1", "v2", "nx", "ny", "nz", "d", "outside", "furthest_pt", "furthest_dist")
+
+    def __init__(self, fid: int, v0: int, v1: int, v2: int, nx: float, ny: float, nz: float, d: float):
+        self.fid = fid
+        self.v0 = v0
+        self.v1 = v1
+        self.v2 = v2
+        self.nx = nx
+        self.ny = ny
+        self.nz = nz
+        self.d = d
+        self.outside: list[int] = []
+        self.furthest_pt: int = -1
+        self.furthest_dist: float = 0.0
+
+
+def _face_plane(
+    a: int, b: int, c: int, Q: np.ndarray, ox: float, oy: float, oz: float
+) -> tuple[float, float, float, float] | None:
+    ax, ay, az = float(Q[a, 0]), float(Q[a, 1]), float(Q[a, 2])
+    e1x, e1y, e1z = float(Q[b, 0]) - ax, float(Q[b, 1]) - ay, float(Q[b, 2]) - az
+    e2x, e2y, e2z = float(Q[c, 0]) - ax, float(Q[c, 1]) - ay, float(Q[c, 2]) - az
+    nx = e1y * e2z - e1z * e2y
+    ny = e1z * e2x - e1x * e2z
+    nz = e1x * e2y - e1y * e2x
+    norm_sq = nx * nx + ny * ny + nz * nz
+    e1_sq = e1x * e1x + e1y * e1y + e1z * e1z
+    e2_sq = e2x * e2x + e2y * e2y + e2z * e2z
+    if norm_sq <= 1e-48 or norm_sq <= 1e-24 * e1_sq * e2_sq:
+        return None
+    inv = 1.0 / math.sqrt(norm_sq)
+    nx *= inv
+    ny *= inv
+    nz *= inv
+    d = nx * ax + ny * ay + nz * az
+    if d - (nx * ox + ny * oy + nz * oz) <= 1e-14:
+        return None
+    return nx, ny, nz, d
+
+
+def _assign_points(
+    point_indices: np.ndarray,
+    target_faces: list[_HullFace],
+    Q: np.ndarray,
+    eps: float,
+    conflict_faces: set[int],
+) -> None:
+    if len(point_indices) == 0 or not target_faces:
+        return
+    N_arr = np.array([(f.nx, f.ny, f.nz) for f in target_faces], dtype=np.float64)
+    D_arr = np.array([f.d for f in target_faces], dtype=np.float64)
+    dists = Q[point_indices] @ N_arr.T - D_arr
+    best_k = np.argmax(dists, axis=1)
+    best_d = dists[np.arange(len(point_indices)), best_k]
+    keep = np.flatnonzero(best_d > eps)
+    for idx in keep.tolist():
+        pt = int(point_indices[idx])
+        dist = float(best_d[idx])
+        f = target_faces[int(best_k[idx])]
+        f.outside.append(pt)
+        if dist > f.furthest_dist or (dist == f.furthest_dist and (f.furthest_pt < 0 or pt < f.furthest_pt)):
+            f.furthest_dist = dist
+            f.furthest_pt = pt
+        conflict_faces.add(f.fid)
+
+
+def _hull_points_array(pts) -> np.ndarray:
+    if not isinstance(pts, (np.ndarray, list, tuple)):
+        pts = list(pts)
+    arr = np.asarray(pts, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[1] != 3:
+        raise ValueError(f"hull: expected an (N, 3) sequence of 3D points, got shape {arr.shape}")
+    if len(arr) < 4:
+        raise ValueError(f"hull: at least 4 non-coplanar points are required, got {len(arr)}")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("hull: input points must all be finite")
+    return np.ascontiguousarray(arr + 0.0, dtype=np.float64)
 
 
 def hull_parts(pts):
-    """Convex hull of 3D points as one convex part (list of half-space planes)."""
-    key = tuple(tuple(float(c) for c in p) for p in pts)
-    if key not in _HULLS:
-        _HULLS[key] = _hull([np.asarray(p, float) for p in key])
-    return [[(n.copy(), d, st, sm) for n, d, st, sm in _HULLS[key]]]
+    """Convex hull of 3D points as one convex part (list of canonical half-space planes)."""
+    arr = _hull_points_array(pts)
+    key = (arr.shape, arr.tobytes())
+    cached = _HULLS.get(key)
+    if cached is None:
+        cached = _hull(arr)
+        if len(_HULLS) >= _HULL_CACHE_LIMIT:
+            _HULLS.clear()
+        _HULLS[key] = cached
+    return [[(n.copy(), d, st, sm) for n, d, st, sm in cached]]
 
 
 def _hull(pts):
-    cen = sum(pts) / len(pts)
-    tri = np.array(list(itertools.combinations(range(len(pts)), 3)), int).reshape(-1, 3)
-    P = np.array(pts)
-    a = P[tri[:, 0]]
-    n = np.cross(P[tri[:, 1]] - a, P[tri[:, 2]] - a)
-    size = np.sqrt((n * n).sum(1))
-    over = P @ n.T - (a * n).sum(1)
-    over = np.where(((cen - a) * n).sum(1) > 0, -over, over)
-    t = np.flatnonzero((size >= 1e-12) & (over <= 4e-9 * size).all(0))
-    n = n[t] / size[t, None]
-    n = np.where((((cen - a[t]) * n).sum(1) > 0)[:, None], -n, n)
-    d = (n * a[t]).sum(1)
-    return [plane(n[x], d[x]) for x in np.flatnonzero((P @ n.T <= d + 1e-9).all(0))]
+    P = _hull_points_array(pts)
+    # Deduplicate exact duplicate points while preserving deterministic first-occurrence order
+    _, first_idx = np.unique(P, axis=0, return_index=True)
+    if len(first_idx) < len(P):
+        P = P[np.sort(first_idx)]
+    if len(P) < 4:
+        raise ValueError(f"hull: at least 4 unique non-coplanar points are required, got {len(P)}")
+
+    lo = P.min(axis=0)
+    hi = P.max(axis=0)
+    center = 0.5 * (lo + hi)
+    scale = float(np.max(hi - lo))
+    if scale <= 0.0:
+        raise ValueError("hull: degenerate point cloud (all points are coincident)")
+
+    Q = (P - center) / scale
+    n_pts = len(Q)
+
+    # 1. Pick maximal-volume initial tetrahedron deterministically
+    ext = [
+        int(np.argmin(Q[:, 0])),
+        int(np.argmax(Q[:, 0])),
+        int(np.argmin(Q[:, 1])),
+        int(np.argmax(Q[:, 1])),
+        int(np.argmin(Q[:, 2])),
+        int(np.argmax(Q[:, 2])),
+    ]
+    best_pair = (0, 1)
+    best_d2 = -1.0
+    for i in range(len(ext)):
+        a = ext[i]
+        for j in range(i + 1, len(ext)):
+            b = ext[j]
+            if a == b:
+                continue
+            diff = Q[b] - Q[a]
+            d2 = float(diff @ diff)
+            if d2 > best_d2:
+                best_d2 = d2
+                best_pair = (a, b)
+    if best_d2 <= 1e-24:
+        raise ValueError("hull: degenerate point cloud (all points are coincident)")
+    v0, v1 = best_pair
+
+    d01 = Q[v1] - Q[v0]
+    cr0 = np.cross(Q - Q[v0], d01)
+    line_d2 = np.einsum("ij,ij->i", cr0, cr0)
+    v2 = int(np.argmax(line_d2))
+    if float(line_d2[v2]) <= 1e-24 * best_d2:
+        raise ValueError("hull: degenerate point cloud (points are collinear)")
+
+    n0 = np.cross(Q[v1] - Q[v0], Q[v2] - Q[v0])
+    n0_len = float(np.linalg.norm(n0))
+    if n0_len <= 1e-24:
+        raise ValueError("hull: degenerate point cloud (points are collinear)")
+    n0 = n0 / n0_len
+    plane_dist = np.abs((Q - Q[v0]) @ n0)
+    v3 = int(np.argmax(plane_dist))
+    if float(plane_dist[v3]) <= 1e-12:
+        raise ValueError("hull: degenerate point cloud (points are coplanar)")
+
+    if float((Q[v3] - Q[v0]) @ n0) > 0.0:
+        v1, v2 = v2, v1
+
+    O = 0.25 * (Q[v0] + Q[v1] + Q[v2] + Q[v3])
+    ox, oy, oz = float(O[0]), float(O[1]), float(O[2])
+
+    # 2. Initialize closed 2-manifold tetrahedron with half-edge adjacency
+    faces: dict[int, _HullFace] = {}
+    edge_to_face: dict[tuple[int, int], int] = {}
+    conflict_faces: set[int] = set()
+    next_fid = 0
+
+    def add_face(a: int, b: int, c: int, pl: tuple[float, float, float, float]) -> _HullFace:
+        nonlocal next_fid
+        fid = next_fid
+        next_fid += 1
+        f = _HullFace(fid, a, b, c, pl[0], pl[1], pl[2], pl[3])
+        faces[fid] = f
+        edge_to_face[(a, b)] = fid
+        edge_to_face[(b, c)] = fid
+        edge_to_face[(c, a)] = fid
+        return f
+
+    def remove_face(fid: int) -> _HullFace:
+        f = faces.pop(fid)
+        del edge_to_face[(f.v0, f.v1)]
+        del edge_to_face[(f.v1, f.v2)]
+        del edge_to_face[(f.v2, f.v0)]
+        conflict_faces.discard(fid)
+        return f
+
+    init_faces: list[_HullFace] = []
+    for a, b, c in ((v0, v1, v2), (v0, v3, v1), (v1, v3, v2), (v2, v3, v0)):
+        pl = _face_plane(a, b, c, Q, ox, oy, oz)
+        if pl is None:
+            raise ValueError("hull: degenerate point cloud (initial simplex failed)")
+        init_faces.append(add_face(a, b, c, pl))
+
+    eps = 1e-11
+    init_set = {v0, v1, v2, v3}
+    rem = np.array([i for i in range(n_pts) if i not in init_set], dtype=np.int64)
+    _assign_points(rem, init_faces, Q, eps, conflict_faces)
+
+    # 3. Deterministic 3D Quickhull with topology-enforced horizon repair & self-verification
+    skipped_pts: set[int] = set()
+
+    def expand_bfs(visible: set[int], seeds: list[int], px: float, py: float, pz: float) -> None:
+        stack = list(seeds)
+        while stack:
+            cur = stack.pop()
+            fc = faces[cur]
+            for eu, ev in ((fc.v0, fc.v1), (fc.v1, fc.v2), (fc.v2, fc.v0)):
+                nb = edge_to_face[(ev, eu)]
+                if nb not in visible:
+                    gn = faces[nb]
+                    if px * gn.nx + py * gn.ny + pz * gn.nz - gn.d > eps:
+                        visible.add(nb)
+                        stack.append(nb)
+
+    for _verify_pass in range(5):
+        while conflict_faces:
+            seed_fid = max(conflict_faces, key=lambda fid: (faces[fid].furthest_dist, -fid))
+            seed_face = faces[seed_fid]
+            p = seed_face.furthest_pt
+            px, py, pz = float(Q[p, 0]), float(Q[p, 1]), float(Q[p, 2])
+
+            visible: set[int] = {seed_fid}
+            expand_bfs(visible, [seed_fid], px, py, pz)
+
+            ordered_horizon: list[tuple[int, int, int]] | None = None
+            new_planes: list[tuple[float, float, float, float]] | None = None
+
+            while True:
+                if len(visible) == len(faces):
+                    ordered_horizon = None
+                    break
+
+                horizon: list[tuple[int, int, int]] = []
+                for fid in visible:
+                    f = faces[fid]
+                    for u, v in ((f.v0, f.v1), (f.v1, f.v2), (f.v2, f.v0)):
+                        nbr = edge_to_face[(v, u)]
+                        if nbr not in visible:
+                            horizon.append((u, v, nbr))
+
+                if not horizon:
+                    ordered_horizon = None
+                    break
+
+                # Check topology: must form a single simple closed cycle
+                out_map: dict[int, list[tuple[int, int]]] = {}
+                for u, v, nbr in horizon:
+                    out_map.setdefault(u, []).append((v, nbr))
+
+                pinched = [u for u, lst in out_map.items() if len(lst) > 1]
+                if pinched:
+                    u0 = min(pinched)
+                    pick = max(
+                        (nbr for _, nbr in out_map[u0]),
+                        key=lambda fid: (
+                            px * faces[fid].nx + py * faces[fid].ny + pz * faces[fid].nz - faces[fid].d,
+                            -fid,
+                        ),
+                    )
+                    visible.add(pick)
+                    expand_bfs(visible, [pick], px, py, pz)
+                    continue
+
+                visited_u: set[int] = set()
+                cycles: list[list[tuple[int, int, int]]] = []
+                for u_start in sorted(out_map):
+                    if u_start in visited_u:
+                        continue
+                    cyc: list[tuple[int, int, int]] = []
+                    cur_u = u_start
+                    while cur_u not in visited_u:
+                        visited_u.add(cur_u)
+                        nxt_v, nbr = out_map[cur_u][0]
+                        cyc.append((cur_u, nxt_v, nbr))
+                        cur_u = nxt_v
+                    cycles.append(cyc)
+
+                if len(cycles) > 1:
+                    best_cyc = max(
+                        cycles,
+                        key=lambda c: max(
+                            px * faces[nb].nx + py * faces[nb].ny + pz * faces[nb].nz - faces[nb].d
+                            for _, _, nb in c
+                        ),
+                    )
+                    pick = max(
+                        (nb for _, _, nb in best_cyc),
+                        key=lambda fid: (
+                            px * faces[fid].nx + py * faces[fid].ny + pz * faces[fid].nz - faces[fid].d,
+                            -fid,
+                        ),
+                    )
+                    visible.add(pick)
+                    expand_bfs(visible, [pick], px, py, pz)
+                    continue
+
+                cyc = cycles[0]
+
+                # Check non-degeneracy, outward orientation, and convexity against each horizon neighbor
+                bad_nbrs: list[int] = []
+                cand_planes: list[tuple[float, float, float, float]] = []
+                for u, v, nbr in cyc:
+                    pl = _face_plane(u, v, p, Q, ox, oy, oz)
+                    if pl is None:
+                        bad_nbrs.append(nbr)
+                        continue
+                    nx, ny, nz, nd = pl
+                    g = faces[nbr]
+                    w = g.v0 if (g.v0 != u and g.v0 != v) else (g.v1 if (g.v1 != u and g.v1 != v) else g.v2)
+                    if float(Q[w, 0]) * nx + float(Q[w, 1]) * ny + float(Q[w, 2]) * nz - nd > eps:
+                        bad_nbrs.append(nbr)
+                        continue
+                    cand_planes.append(pl)
+
+                if bad_nbrs:
+                    added: list[int] = []
+                    for nb in bad_nbrs:
+                        if nb not in visible:
+                            visible.add(nb)
+                            added.append(nb)
+                    expand_bfs(visible, added, px, py, pz)
+                    continue
+
+                ordered_horizon = cyc
+                new_planes = cand_planes
+                break
+
+            if ordered_horizon is None or new_planes is None:
+                # Numerical guard: point p could not validly extend hull; discard it from seed_face
+                skipped_pts.add(p)
+                seed_face.outside = [pt for pt in seed_face.outside if pt != p]
+                if not seed_face.outside:
+                    seed_face.furthest_pt = -1
+                    seed_face.furthest_dist = 0.0
+                    conflict_faces.discard(seed_fid)
+                else:
+                    pts_arr = np.array(seed_face.outside, dtype=np.int64)
+                    ds = (
+                        Q[pts_arr, 0] * seed_face.nx
+                        + Q[pts_arr, 1] * seed_face.ny
+                        + Q[pts_arr, 2] * seed_face.nz
+                        - seed_face.d
+                    )
+                    best_i = int(np.argmax(ds))
+                    seed_face.furthest_pt = int(pts_arr[best_i])
+                    seed_face.furthest_dist = float(ds[best_i])
+                continue
+
+            orphan_list: list[int] = []
+            for fid in sorted(visible):
+                f = remove_face(fid)
+                if f.outside:
+                    for pt in f.outside:
+                        if pt != p:
+                            orphan_list.append(pt)
+
+            new_faces = [add_face(u, v, p, pl) for (u, v, _), pl in zip(ordered_horizon, new_planes)]
+            if orphan_list:
+                orphans = np.array(orphan_list, dtype=np.int64)
+                _assign_points(orphans, new_faces, Q, eps, conflict_faces)
+
+        # Self-verification: confirm no input point lies > 1e-9 outside any active face
+        active_list = list(faces.values())
+        N_act = np.array([(f.nx, f.ny, f.nz) for f in active_list], dtype=np.float64)
+        D_act = np.array([f.d for f in active_list], dtype=np.float64)
+        over = Q @ N_act.T - D_act
+        best_f = np.argmax(over, axis=1)
+        best_d = over[np.arange(n_pts), best_f]
+        missed = [int(i) for i in np.flatnonzero(best_d > 1e-9).tolist() if int(i) not in skipped_pts]
+        if not missed:
+            break
+        for pt in missed:
+            f = active_list[int(best_f[pt])]
+            dist = float(best_d[pt])
+            f.outside.append(pt)
+            if dist > f.furthest_dist or (dist == f.furthest_dist and (f.furthest_pt < 0 or pt < f.furthest_pt)):
+                f.furthest_dist = dist
+                f.furthest_pt = pt
+            conflict_faces.add(f.fid)
+
+    # 4. Extract world-space planes, merge coplanar facets cleanly (largest triangle first), canonicalize
+    O_world = 0.25 * (P[v0] + P[v1] + P[v2] + P[v3])
+    candidates: list[tuple[float, tuple[float, float, float, float], np.ndarray, float, float, tuple[int, int, int]]] = []
+    min_area2 = 1e-24 * scale * scale
+    for f in faces.values():
+        a, b, c = f.v0, f.v1, f.v2
+        pa = P[a]
+        cr = np.cross(P[b] - pa, P[c] - pa)
+        area2 = float(np.linalg.norm(cr))
+        if area2 <= min_area2:
+            continue
+        n = cr / area2
+        if float((pa - O_world) @ n) < 0.0:
+            n = -n
+        d = float(n @ pa)
+        dc = d - float(n @ center)
+        tie = (
+            round(float(n[0]), 9) + 0.0,
+            round(float(n[1]), 9) + 0.0,
+            round(float(n[2]), 9) + 0.0,
+            round(dc / scale, 9) + 0.0,
+        )
+        candidates.append((area2, tie, n, d, dc, (a, b, c)))
+
+    candidates.sort(key=lambda item: (-item[0], item[1]))
+
+    # O(F) spatial-hashed coplanar plane deduplication (translation- and scale-invariant)
+    tol_n = 1e-6
+    tol_d = 1e-7 * scale
+    bin_n = 1e-4
+    bin_d = 1e-5
+    buckets: dict[tuple[int, int, int, int], list[int]] = {}
+    kept: list[tuple[np.ndarray, float, float]] = []
+
+    def _bucket_ranges(val: float, step: float, tol: float) -> tuple[int, ...]:
+        k = math.floor(val / step)
+        res = [k]
+        if val - k * step < tol:
+            res.append(k - 1)
+        if (k + 1) * step - val < tol:
+            res.append(k + 1)
+        return tuple(res)
+
+    for _, _, n, d, dc, verts in candidates:
+        dc_s = dc / scale
+        rx = _bucket_ranges(float(n[0]), bin_n, tol_n)
+        ry = _bucket_ranges(float(n[1]), bin_n, tol_n)
+        rz = _bucket_ranges(float(n[2]), bin_n, tol_n)
+        rd = _bucket_ranges(dc_s, bin_d, 1e-7)
+        matched = False
+        seen_k: set[int] = set()
+        for bx in rx:
+            for by in ry:
+                for bz in rz:
+                    for bd in rd:
+                        for ki in buckets.get((bx, by, bz, bd), ()):
+                            if ki in seen_k:
+                                continue
+                            seen_k.add(ki)
+                            kn, kd, kdc = kept[ki]
+                            if (
+                                abs(dc - kdc) < tol_d
+                                and float(np.max(np.abs(n - kn))) < tol_n
+                                and max(abs(float(P[v] @ kn) - kd) for v in verts) < tol_d
+                            ):
+                                matched = True
+                                break
+                        if matched:
+                            break
+                    if matched:
+                        break
+                if matched:
+                    break
+            if matched:
+                break
+        if not matched:
+            ki = len(kept)
+            kept.append((n, d, dc))
+            key_b = (
+                math.floor(float(n[0]) / bin_n),
+                math.floor(float(n[1]) / bin_n),
+                math.floor(float(n[2]) / bin_n),
+                math.floor(dc_s / bin_d),
+            )
+            buckets.setdefault(key_b, []).append(ki)
+
+    if len(kept) < 4:
+        raise ValueError("hull: degenerate point cloud (fewer than 4 distinct hull planes)")
+
+    # Guarantee every input point satisfies n @ p <= d (closes tiny float rounding gaps on coplanar faces)
+    N_kept = np.array([kn for kn, _, _ in kept], dtype=np.float64)
+    D_max = (P @ N_kept.T).max(axis=0)
+    out = []
+    for idx_k, (kn, kd, _) in enumerate(kept):
+        d_final = max(kd, float(D_max[idx_k]))
+        kn_clean = kn + 0.0
+        out.append(plane(kn_clean, d_final + 0.0))
+
+    # Canonical deterministic plane ordering
+    out.sort(
+        key=lambda pl: (
+            round(float(pl[0][0]), 9) + 0.0,
+            round(float(pl[0][1]), 9) + 0.0,
+            round(float(pl[0][2]), 9) + 0.0,
+            round(float(pl[1]), 9) + 0.0,
+        )
+    )
+    return out
 
 
 def moved(parts, at, half_turn=False):
