@@ -131,6 +131,59 @@ def contains(parts, points, *, tol: float = 1e-9) -> np.ndarray:
     return out_flat.reshape(out_shape)
 
 
+def _clip_parts(parts, n, d, *, strict: bool = False) -> list[list[tuple]]:
+    """Clip each convex part in `parts` to `n @ p <= d` (or `< d` if `strict`), pruning redundant planes."""
+    n_arr = np.asarray(n, dtype=float)
+    if n_arr.shape != (3,) or not np.all(np.isfinite(n_arr)) or not math.isfinite(float(d)):
+        raise ValueError("clip plane requires a finite 3D normal and finite offset")
+    norm = float(np.linalg.norm(n_arr))
+    if norm == 0.0:
+        raise ValueError("clip plane normal must be non-zero")
+    unit_n = tuple(float(c) for c in (n_arr / norm))
+    clip_pl = (unit_n, float(d) / norm, bool(strict), None)
+
+    kept_parts: list[list[tuple]] = []
+    for part in parts:
+        planes = [
+            (
+                tuple(float(c) for c in pl[0]),
+                float(pl[1]),
+                bool(pl[2]) if len(pl) > 2 else True,
+                pl[3] if len(pl) > 3 else None,
+            )
+            for pl in part
+        ]
+        planes.append(clip_pl)
+        deduped = _plane._dedup(planes)
+        faces = _plane._faces(deduped)
+        if not faces:
+            continue
+        kept_parts.append(
+            [
+                (
+                    np.asarray(deduped[k][0], dtype=float),
+                    float(deduped[k][1]),
+                    deduped[k][2],
+                    deduped[k][3],
+                )
+                for k, _ in faces
+            ]
+        )
+    return kept_parts
+
+
+def clip_shape(shape, n, d, *, strict: bool = False) -> Shape | None:
+    """Clip a `Shape`, `Solid`, `PlacedPut`, or raw `parts` list to half-space `n @ p <= d` (`< d` if `strict=True`).
+
+    Prunes redundant planes per convex part and drops empty pieces; returns `None` if no volume remains.
+    """
+    if isinstance(shape, Shape):
+        return shape.clip(n, d, strict=strict)
+    raw = shape.parts if hasattr(shape, "parts") else shape
+    kept = _clip_parts(raw, n, d, strict=strict)
+    return Shape(kept) if kept else None
+
+
 class Shape:
     """A solid represented as a union of convex half-space polyhedra (`parts`)."""
 
@@ -142,6 +195,11 @@ class Shape:
     def contains(self, points, *, tol: float = 1e-9) -> np.ndarray:
         """Test whether `(..., 3)` points lie inside this half-space solid."""
         return contains(self.parts, points, tol=tol)
+
+    def clip(self, n, d, *, strict: bool = False) -> Shape | None:
+        """Return the portion where `n @ p <= d` (`< d` if `strict=True`), pruning redundant planes, or `None` if empty."""
+        kept = _clip_parts(self.parts, n, d, strict=strict)
+        return Shape(kept) if kept else None
 
     def __and__(self, o):
         if not isinstance(o, Shape):

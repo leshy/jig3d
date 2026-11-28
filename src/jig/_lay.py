@@ -25,6 +25,8 @@ PROUD = 0.1  # metres padding around measured bounding box
 class Mesh:
     """Welded half-space CSG mesh over `lo..hi`."""
 
+    PROUD: float = PROUD
+
     def __init__(self, lo, hi, palette: Palette | None = None):
         self.lo = np.asarray(lo, float) - PROUD
         self.hi = np.asarray(hi, float) + PROUD

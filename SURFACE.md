@@ -67,6 +67,7 @@ around(n, start=0)                         # n rotated frames around active fram
 ```python
 def model(p):
     p.budget(2000)                         # optional triangle budget check
+    p.box(lo, hi)                          # pin CSG bounding box to lo..hi (sets p.pinned)
     part = p.put(solid, "body2")           # draw laid solid (or QuadCage!)
     p.cut(cutter, role=None, mouth=0, of=None)  # boolean cut; mouth bevels rim; of=Part scopes cut
     floor = p.inset(face, margin_or_outline, depth, role=None, mouth=0)  # negative depth raises panel
@@ -148,6 +149,17 @@ from jig import (
     extract_slots,
     bounds_of_gltf,
     contains,
+    bounds,
+    clip_shape,
+    mesh_solid,
+    mesh,
+    digest,
+    Mesh,
+    Laid,
+    Features,
+    painted,
+    repaint,
+    axes,
     hull,
     hull_parts,
 )
@@ -157,6 +169,8 @@ from jig import (
 
 - `m = Model(laid=True, palette=None, overrides=None)` — construct a builder directly in Python (`overrides` accepts a theme name, dict, or JSON file path).
 - `m.palette: Palette` — mutable material table (`id_of`, `resolve`, `material_of`, `name_of`, `rgb_table()`, `items()`; index `0` is reserved for empty/cut, valid IDs start at `1`).
+- `m.box(lo, hi)` — pin the CSG bounding box to `(tuple(lo), tuple(hi))` (sets `m.pinned` and invalidates the compiled mesh cache). The CSG mesher pads the pinned box by `Mesh.PROUD` (`0.1` m) so proud detail renders intact, while external voxelizers read `m.pinned` directly as the unpadded lattice bounds.
+- `m.pinned: tuple[tuple[float, ...], tuple[float, ...]] | None` — `None` until `m.box(lo, hi)` is called, after which it stores `(tuple(lo), tuple(hi))`. When `None`, `Model` auto-measures CSG bounds from drawn statements via `bounds(...)`.
 - `m.statements: list[tuple]` — ordered world-space half-space statements `(kind, parts, paint, options, line)`:
   - `kind: str` — `"put"` for `put` / `detail` / `cut` / `mark`
   - `parts: list[list[tuple]]` — convex half-space polyhedra, each a list of `(unit_normal, offset, strict, smooth)` planes (`n @ p <= d` inside)
@@ -187,6 +201,34 @@ from jig import (
   - Accepts `points` as array-like of shape `(..., 3)` (single point `(3,)`, point cloud `(N, 3)`, or 3D voxel grid `(X, Y, Z, 3)`); raises `ValueError` otherwise. Returns a `bool` `np.ndarray` of shape `points.shape[:-1]`.
   - Half-space inclusion rule: a point `p` is inside a convex part iff every plane `(n, d, strict, smooth)` satisfies `n @ p < d - tol` when `strict` is truthy and `n @ p <= d + tol` when `strict` is falsy (opposing strict internal seam planes between convex parts of one solid are closed so multi-part decompositions like concave extrusions, bands, lofts, and lathes stay watertight). A point is inside `parts` iff it is inside at least one part (empty `parts` returns all `False`).
   - Vectorized in NumPy with bounded working memory so 3D voxel grids (`32x32x32+`) evaluate fast without large intermediate copies.
+
+### Geometry, Clipping & Low-Level Meshing
+
+- `jig.bounds(parts, fallback_half=50.0, *, clip_box=None) -> tuple[np.ndarray, np.ndarray] | None`:
+  - Accepts raw `parts` (`Iterable[list[Plane]]`) or any object exposing `.parts` (`Shape`, `Solid`, `PlacedPut`).
+  - Returns `(lo, hi)` `float64` arrays of shape `(3,)`, or `None` if empty.
+  - When `clip_box=(lo, hi)` is provided, intersects every convex part with that axis-aligned box before measuring its vertices (returning `None` if nothing lies inside `clip_box`). Otherwise measures bounded parts at full scale without artificial clipping and clips unbounded plane sets (`slab`, `half`) against `±fallback_half` expanded to cover any bounded parts.
+- `jig.mesh_solid(parts) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]`:
+  - Meshes a standalone `Shape`, `Solid`, `PlacedPut`, or raw `parts` list with auto-sized bounds (`float32` for small solids `<= 16 m`, `float64` for large scales), returning `(pos, nor, mat_ids, tri)` with `mat_ids` (`uint16`, all `1`) and outward-wound `tri` (`uint32`).
+- `jig.clip_shape(shape, n, d, *, strict=False) -> Shape | None` (also `Shape.clip(n, d, *, strict=False) -> Shape | None` and `Solid.clip(n, d, *, strict=False) -> Solid | None`):
+  - Clips each convex part to half-space `n @ p <= d` (or `< d` when `strict=True`), prunes redundant planes, and drops pieces with no remaining volume; returns `None` if empty. `Solid.clip(...)` preserves `R`, `world`, and `finish`.
+- `jig.mesh(puts, lo, hi, palette=None, cut_of=None, dtype=np.float32) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]`:
+  - Low-level welded half-space CSG mesher for `puts = [(convex_parts, material_spec_or_int_or_None), ...]` inside `lo..hi`; optional `cut_of: dict[int, frozenset[int]]` scopes cuts to specific put indices. Returns `(pos, nor, mat_ids u16, tri u32)`.
+- `jig.digest(puts, lo, hi) -> str`:
+  - Short deterministic 16-hex-char SHA-1 hash of raw half-space `puts`, `lo..hi`, and mesher version.
+
+### Low-Level Builders & Adapter Hooks
+
+- `Mesh(lo, hi, palette=None)` & `Laid(lo, hi, palette=None)`:
+  - Low-level CSG mesh containers used by `Model` and downstream adapters. Both pad `lo..hi` outward by `Mesh.PROUD` (`0.1` m) so proud detail stays unclipped (`m.lo = lo - Mesh.PROUD`, `m.hi = hi + Mesh.PROUD`), expose `.put(parts, paint)`, `.mesh(dtype=np.float32)`, and `.digest()`, and accept any `palette` implementing `.id_of(role)` and `.rgb_table()` (plus `.name_of(mid)` for `Laid.report()`).
+  - `Laid` subclasses `Mesh` for laid-shell meshing with hidden-face culling, `.plan()`, `.shells(...)`, `.cost()`, `.warnings()`, and `.report(top=6)`.
+- `Features`:
+  - Mixin providing `with p.on(place)`, `with p.mirror(axis)`, `p.paint(...)`, `p.inset(...)`, `p.slots(...)`, `p.mark(...)`, and `p.slot(...)` for custom model/description builders (call `self._features_init()` in `__init__`).
+- `painted(mesh_obj, paints)` & `repaint(mesh_data, painted, palette)`:
+  - `painted(m, paints)` wraps a `Mesh` or `Laid` instance so deferred face/cut repaints apply after `.mesh()` and enter `.digest()`.
+  - `repaint((pos, nor, mat_ids, tri), painted_ops, palette)` applies face and cut material repaints directly to mesh arrays using `palette.id_of(role)`.
+- `axes(n) -> tuple[np.ndarray, np.ndarray]`:
+  - Returns orthonormal `(x, y)` tangent vectors for a face/frame normal `n` (with `y` pointing up on upright faces and toward `-z` on level faces, matching `Face`/`Frame` conventions).
 
 ### Palettes & glTF Export / Readback
 

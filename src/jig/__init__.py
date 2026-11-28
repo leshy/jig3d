@@ -7,8 +7,10 @@ from math import pi
 
 import numpy as np
 
-from ._features import Part
-from ._places import Face, Frame, around, floor, frame
+from ._features import Features, Part, painted, repaint
+from ._lay import Laid, Mesh
+from ._places import Face, Frame, around, axes, floor, frame
+from ._plane import bounds, digest, mesh, mesh_solid
 from .glb import bounds_of_gltf, extract_slots, pack_glb, read_glb_parts, write_glb
 from .materials import BUILTIN_MATERIALS, THEMES, Material, Palette, load_palette_overrides
 from .metrics import measure, measure_file
@@ -19,6 +21,7 @@ from .solid import (
     annulus,
     between,
     bevelled,
+    clip_shape,
     contains,
     cyl,
     flat_poly,
@@ -82,6 +85,11 @@ __all__ = [
     # Extra half-space primitives
     "plane",
     "contains",
+    "bounds",
+    "clip_shape",
+    "mesh_solid",
+    "mesh",
+    "digest",
     "hull_parts",
     "sym",
     "slab",
@@ -101,9 +109,16 @@ __all__ = [
     "Part",
     "Frame",
     "Face",
+    "axes",
     "frame",
     "floor",
     "around",
+    # Low-level builders & adapter hooks
+    "Mesh",
+    "Laid",
+    "Features",
+    "painted",
+    "repaint",
     # Organic SubD sculpting
     "QuadCage",
     "project_cage",

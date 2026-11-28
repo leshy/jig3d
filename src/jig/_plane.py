@@ -7,6 +7,7 @@ with a material spec (or `None` for a cut). What fills a point is the last put c
 from __future__ import annotations
 
 import hashlib
+import math
 
 import numpy as np
 
@@ -182,15 +183,45 @@ def _far_planes(half_extent=BIG / 2):
     ]
 
 
-def bounds(parts_list, fallback_half=BIG / 2):
-    """Return `(lo, hi)` float64 arrays enclosing an iterable of convex plane-lists, or `None` if empty.
+def bounds(parts_list, fallback_half=BIG / 2, *, clip_box=None):
+    """Return `(lo, hi)` float64 arrays enclosing `parts_list` (or a `Shape`/`Solid`/`PlacedPut`), or `None` if empty.
 
-    Bounded parts are measured at full scale without artificial clipping; unbounded plane sets
-    (e.g. `slab`, `half`) are clipped against `±fallback_half` expanded to cover any bounded parts.
+    When `clip_box=(lo, hi)` is given, each convex part is intersected with that axis-aligned box before
+    measuring its vertices (returning `None` if nothing lies inside `clip_box`). Otherwise, bounded parts
+    are measured at full scale without artificial clipping, and unbounded plane sets (e.g. `slab`, `half`)
+    are clipped against `±fallback_half` expanded to cover any bounded parts.
     """
+    raw = parts_list.parts if hasattr(parts_list, "parts") else parts_list
+    if clip_box is not None:
+        if len(clip_box) != 2:
+            raise ValueError("clip_box must be a (lo, hi) pair of 3D coordinates")
+        c_lo = tuple(float(x) for x in clip_box[0])
+        c_hi = tuple(float(x) for x in clip_box[1])
+        if len(c_lo) != 3 or len(c_hi) != 3:
+            raise ValueError("clip_box bounds must each have 3 coordinates")
+        if not all(math.isfinite(x) for x in (*c_lo, *c_hi)):
+            raise ValueError("clip_box coordinates must be finite")
+        if any(c_hi[a] <= c_lo[a] for a in range(3)):
+            return None
+        bound = [
+            (tuple(float(e == a) * s for e in range(3)), float(s * (c_hi if s > 0 else c_lo)[a]), True, None)
+            for a in range(3)
+            for s in (-1.0, 1.0)
+        ]
+        ext, ctr = _box_quad(c_lo, c_hi)
+        pts = []
+        for part in raw:
+            pl = [(tuple(float(c) for c in n), float(d), st, None) for n, d, st, *_ in part]
+            for _, f in _faces(_dedup(pl + bound), extent=ext, center=ctr):
+                pts.extend(f)
+        if not pts:
+            return None
+        arr = np.asarray(pts, dtype=float)
+        return arr.min(0), arr.max(0)
+
     pts = []
     unbounded = []
-    for part in parts_list:
+    for part in raw:
         pl = _dedup([(tuple(float(c) for c in n), float(d), st, None) for n, d, st, *_ in part])
         faces, is_bounded = _faces_bounded(pl)
         if is_bounded:
@@ -225,8 +256,9 @@ def _work_dtype(lo, hi):
 
 def solid_bounds(parts):
     """Return `(lo, hi)` enclosing `parts` with margin, preserving `(-BIG/2, BIG/2)` for small solids."""
+    raw = parts.parts if hasattr(parts, "parts") else parts
     half = BIG / 2
-    got = bounds(parts, fallback_half=half)
+    got = bounds(raw, fallback_half=half)
     if got is None:
         return (-half, -half, -half), (half, half, half)
     lo, hi = got
@@ -238,10 +270,11 @@ def solid_bounds(parts):
 
 
 def mesh_solid(parts):
-    """Mesh a standalone solid's parts with auto-sized bounds (float32 when small, float64 when large)."""
-    lo, hi = solid_bounds(parts)
+    """Mesh a standalone solid (`Shape`/`Solid`/`PlacedPut` or raw `parts`) with auto-sized bounds."""
+    raw = parts.parts if hasattr(parts, "parts") else parts
+    lo, hi = solid_bounds(raw)
     small = lo == (-BIG / 2,) * 3 and hi == (BIG / 2,) * 3
-    return mesh([(parts, 1)], lo, hi, dtype=(np.float32 if small else np.float64))
+    return mesh([(raw, 1)], lo, hi, dtype=(np.float32 if small else np.float64))
 
 
 def _split(poly, planes):

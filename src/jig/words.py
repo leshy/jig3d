@@ -294,6 +294,13 @@ class Solid(Shape):
     def _keep(self, parts, finish=()):
         return Solid(parts, self.R, self.world, self.finish + tuple(finish))
 
+    def clip(self, n, d, *, strict: bool = False) -> Solid | None:
+        """Return the portion where `n @ p <= d` (`< d` if `strict=True`), pruning redundant planes, or `None` if empty."""
+        from .solid import _clip_parts
+
+        kept = _clip_parts(self.parts, n, d, strict=strict)
+        return self._keep(kept) if kept else None
+
     def __and__(self, o):
         if not isinstance(o, Shape):
             return NotImplemented
