@@ -19,7 +19,6 @@ from . import _lay, _places, _plane
 from ._features import Features, painted
 from .materials import Palette
 from .sculpt import QuadCage
-from .solid import moved as _moved_parts
 
 _PKG_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -54,9 +53,25 @@ def _about_y(at, turn):
     if turn % 360 in (0, 180):
         half = turn % 360 == 180
         R = np.diag([-1.0, 1.0, -1.0]) if half else np.eye(3)
-        return (lambda parts: _moved_parts(parts, at_v, half)), (lambda v: R @ np.asarray(v, float) + at_v), R, at_v
+        return R, at_v
     R = _rotation(np.array([0.0, 1.0, 0.0]), math.radians(turn))
-    return (lambda parts: _rigid(parts, R, at_v)), (lambda v: R @ np.asarray(v, float) + at_v), R, at_v
+    return R, at_v
+
+
+def _xf_painted(entry, R, t):
+    kind, what, role = entry
+    if kind == "face":
+        ftris, fn, fd, host = what
+        rn = R @ np.asarray(fn, float)
+        return (
+            "face",
+            (np.asarray(ftris, float) @ R.T + t, rn, float(fd + rn @ t), host),
+            role,
+        )
+    if kind == "cut_of":
+        cparts, host_roles = what
+        return ("cut_of", (_places.xf_parts(cparts, R, t), host_roles), role)
+    return (kind, _places.xf_parts(what, R, t), role)
 
 
 def _canonical_float(value: float) -> float:
@@ -149,30 +164,67 @@ class Model(Features):
         """Alias for `put` (compatibility with scripts distinguishing thin surface details)."""
         return self.put(solid, material)
 
+    def _place_transforms(self, at, turn) -> list[tuple[np.ndarray, np.ndarray]]:
+        R, t = _about_y(at, turn)
+        if self._frames:
+            R_f, t_f = self._frames[-1]
+            R, t = R_f @ R, R_f @ t + t_f
+        transforms = [(R, t)]
+        for R_m, t_m in self._mirrors:
+            transforms += [(R_m @ R_i, R_m @ t_i + t_m) for R_i, t_i in transforms]
+        for _, _, _, R_p, t_p in reversed(self._poses):
+            transforms = [(R_p @ R_i, R_p @ t_i + t_p) for R_i, t_i in transforms]
+        return transforms
+
     def place(self, sub, at=(0, 0, 0), turn=0, **knobs):
         """Place a reusable sub-model function `sub(p, **knobs)` at `at`, turned `turn` degrees about Y."""
         child = Model(laid=self.laid, palette=self.palette)
         sub(child, **knobs)
-        move, spot, R_y, t_y = _about_y(at, turn)
+        transforms = self._place_transforms(at, turn)
         outer = tuple(name for name, *_ in self._poses)
+
+        part_maps: list[dict] = [{} for _ in transforms]
+        for _, _, _, options, _ in child.statements:
+            orig_part = options.get("part")
+            if orig_part is not None:
+                for pmap in part_maps:
+                    pmap.setdefault(orig_part, object())
+
         for kind, parts, paint, options, line in child.statements:
-            parts = move(parts)
-            for _, m, *_ in reversed(self._poses):
-                parts = m(parts)
-            self.statements.append((kind, parts, paint, {**options, "poses": outer + options["poses"]}, line))
+            orig_part = options.get("part")
+            orig_of = options.get("of")
+            poses = outer + options["poses"]
+            for (R, t), pmap in zip(transforms, part_maps):
+                opts = {**options, "poses": poses}
+                if orig_part is not None:
+                    opts["part"] = pmap[orig_part]
+                if orig_of is not None:
+                    opts["of"] = tuple(pmap.get(target, target) for target in orig_of)
+                self.statements.append((kind, _places.xf_parts(parts, R, t), paint, opts, line))
+
+        for entry in child.painted:
+            for R, t in transforms:
+                self.painted.append(_xf_painted(entry, R, t))
+
         for cage, mat, sm, line in child.sculpts:
-            c = cage._xf(R_y, t_y)
-            for _, _, _, R_p, t_p in reversed(self._poses):
-                c = c._xf(R_p, t_p)
-            self.sculpts.append((c, mat, sm, line))
-        self.hinges.update(child.hinges)
+            for R, t in transforms:
+                self.sculpts.append((cage._xf(R, t), mat, sm, line))
+
+        R0, t0 = transforms[0]
+        for name, hinge in child.hinges.items():
+            self.hinges[name] = None if hinge is None else tuple(R0 @ np.asarray(v, float) + t0 for v in hinge)
+
         for name, v, fits, on in child.points:
-            self._point(name, spot(v), fits, on)
+            v_arr = np.asarray(v, float)
+            for R, t in transforms:
+                self.points.append((name, R @ v_arr + t, fits, on))
+
         for nm, a, m, sz in child.named:
-            na, nm_vec = spot(a), R_y @ np.asarray(m, float)
-            for _, _, sp, R_p, _ in reversed(self._poses):
-                na, nm_vec = sp(na), R_p @ nm_vec
-            self.named.append((nm, na, nm_vec, sz))
+            a_v = np.asarray(a, float)
+            m_v = np.asarray(m, float)
+            for R, t in transforms:
+                self.named.append((nm, R @ a_v + t, R @ m_v, sz))
+
         self._invalidate_mesh()
 
     @contextmanager
