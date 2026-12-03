@@ -74,7 +74,7 @@ def model(p):
     p.slots(face, region, n, depth, role="trim", mouth=0, along="u", bar_role=None)
     p.mark(face, outlines, "hazard")       # 0.3 mm proud surface patch
     p.paint(faces, "accent")               # repaint faces in-place (0 extra triangles)
-    p.slot("screen", face, size=None)      # exports `slot:screen` empty node in .glb
+    p.slot("screen", face, size=None, extras=None)  # exports `slot:screen` empty node in .glb
 
     with p.on(place): ...                  # transform all statements inside into `place`
     with p.mirror("x"): ...                # mirror all statements inside across active frame axis
@@ -178,7 +178,7 @@ from jig import (
   - `options: dict` — keys include `"poses"` (`tuple[str, ...]`), `"part"` (`Part` handle or internal placed-copy sentinel), optional `"of"` (target `Part` tuple for scoped cuts), and optional `"mark": True`
   - `line: tuple[str, int]` — `(filename, lineno)` provenance
 - `m.resolved_puts() -> list[PlacedPut]` — public helper for voxelizers and inspection tools: resolves every entry in `m.statements` into a frozen `PlacedPut(index, parts, material, material_id, material_name, cut_of, mark, poses, line)` with scoped `p.cut(..., of=...)` targets mapped to `frozenset[int]` indices into the returned list. Each `PlacedPut` carries `material_name` (and `material_id`) and exposes `.contains(points, tol=1e-9)`.
-- `m.named: list[tuple]` — declared attachment slots `(name, at_xyz, normal_xyz, (w, h))`. Also inspectable from CLI via `jig slots <file.py|file.glb> [--json]`.
+- `m.named: list[tuple]` — declared attachment slots `(name, at_xyz, normal_xyz, (w, h))` (or 5-tuple `(..., extras_dict)` when custom `extras` are provided). Also inspectable from CLI via `jig slots <file.py|file.glb> [--json]`.
 - `m.build_mesh() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]` — compiles CSG solids (including `p.paint(...)` and `p.cut(..., role=...)` repaints) and `QuadCage` sculpts (cached across repeated calls until mutated) and returns fresh copies:
   - `pos`: `(V, 3)` `float32` vertex positions (metres)
   - `nor`: `(V, 3)` `float32` unit vertex normals
@@ -233,10 +233,10 @@ from jig import (
 ### Palettes & glTF Export / Readback
 
 - `load_palette_overrides(source)` — validates and loads `{role: "#rrggbb" | {rgb, metallic, roughness, emissive, emissive_strength, alpha, double_sided}}` from a built-in theme name (`THEMES`), dict, or JSON file path.
-- `pack_glb(pos, nor, mat_ids, tri, palette, *, name="model", slots=None, digest=None, vertex_colors=False, pbr_vertex_colors=False) -> bytes` — deterministic binary glTF 2.0 serializer supporting all three modes (default PBR, `vertex_colors=True` single-primitive sRGB `COLOR_0`, or `pbr_vertex_colors=True` multi-material PBR + sRGB `COLOR_0`).
+- `pack_glb(pos, nor, mat_ids, tri, palette, *, name="model", slots=None, digest=None, vertex_colors=False, pbr_vertex_colors=False) -> bytes` — deterministic binary glTF 2.0 serializer supporting all three modes (default PBR, `vertex_colors=True` single-primitive sRGB `COLOR_0`, or `pbr_vertex_colors=True` multi-material PBR + sRGB `COLOR_0`). `slots` entries accept 4-tuples `(name, at, normal, size)` or 5-tuples `(name, at, normal, size, extras)`; slot node rotations align local `+Z` to `normal` while keeping local `+Y` aligned with world `+Y` up.
 - `write_glb(path, data) -> int` — atomic `.glb` write returning byte length.
 - `read_glb_parts(data) -> tuple[dict, bytes]` — unpack `.glb` bytes into `(gltf_json_dict, bin_bytes)`.
-- `extract_slots(doc)` / `bounds_of_gltf(doc)` — read `slot:<name>` metadata or world-space `(lo, hi)` bounds from a glTF JSON document.
+- `extract_slots(doc, *, include_extras=None)` / `bounds_of_gltf(doc)` — read `slot:<name>` metadata (4-tuples without custom extras, 5-tuples when custom `extras` exist, or forced via `include_extras=True/False`) or world-space `(lo, hi)` bounds from a glTF JSON document.
 
 ### `hull(points)` & `hull_parts(points)`
 

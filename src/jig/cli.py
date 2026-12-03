@@ -221,31 +221,37 @@ def cmd_slots(args: argparse.Namespace) -> int:
     fp = Path(args.file)
     if fp.suffix == ".py":
         m, _, _ = run_script(fp, variant=args.variant)
-        raw = [
-            (
-                nm,
-                [round(float(c), 6) + 0.0 for c in at],
-                [round(float(c), 6) + 0.0 for c in nor],
-                [round(float(c), 6) + 0.0 for c in sz],
+        raw = []
+        for entry in m.named:
+            nm, at, nor, sz, ex = glb_mod._unpack_slot(entry)
+            raw.append(
+                (
+                    nm,
+                    [round(float(c), 6) + 0.0 for c in at],
+                    [round(float(c), 6) + 0.0 for c in nor],
+                    [round(float(c), 6) + 0.0 for c in sz],
+                    ex or {},
+                )
             )
-            for nm, at, nor, sz in m.named
-        ]
     else:
         doc, _ = glb_mod.load_gltf_doc(fp)
-        raw = glb_mod.extract_slots(doc)
+        raw = glb_mod.extract_slots(doc, include_extras=True)
     if args.json:
-        payload = [
-            {"name": nm, "at": list(at), "normal": list(nor), "size": list(sz)}
-            for nm, at, nor, sz in raw
-        ]
+        payload = []
+        for nm, at, nor, sz, ex in raw:
+            item = {"name": nm, "at": list(at), "normal": list(nor), "size": list(sz)}
+            if ex:
+                item["extras"] = ex
+            payload.append(item)
         print(json.dumps(payload, indent=2))
     else:
         if not raw:
             print("(no slots)")
-        for nm, at, nor, sz in raw:
+        for nm, at, nor, sz, ex in raw:
+            suffix = f"  extras {json.dumps(ex, sort_keys=True)}" if ex else ""
             print(
                 f"  {nm:<14} at ({at[0]:.3f}, {at[1]:.3f}, {at[2]:.3f})  "
-                f"normal ({nor[0]:.2f}, {nor[1]:.2f}, {nor[2]:.2f})  size {sz[0]:.3f} x {sz[1]:.3f}"
+                f"normal ({nor[0]:.2f}, {nor[1]:.2f}, {nor[2]:.2f})  size {sz[0]:.3f} x {sz[1]:.3f}{suffix}"
             )
     return 0
 

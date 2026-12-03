@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Mapping
 import json
 import math
 import os
@@ -21,25 +22,127 @@ WHITE_PNG = bytes.fromhex(
 
 _DTYPE = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
 _WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
+_RESERVED_SLOT_EXTRAS = frozenset({"slot", "normal", "size"})
+
+
+def _canonicalize_json_value(value):
+    """Convert a JSON-compatible value (including numpy scalars/arrays) into canonical Python types."""
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, (int, np.integer)):
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        v = float(value)
+        return 0.0 if v == 0.0 else v
+    if isinstance(value, np.ndarray):
+        return [_canonicalize_json_value(item) for item in value.tolist()]
+    if isinstance(value, (list, tuple)):
+        return [_canonicalize_json_value(item) for item in value]
+    if isinstance(value, Mapping):
+        out = {}
+        for k in sorted(value):
+            if not isinstance(k, str):
+                raise TypeError(f"slot extras keys must be str, got {type(k).__name__}")
+            out[k] = _canonicalize_json_value(value[k])
+        return out
+    raise TypeError(f"slot extras value of type {type(value).__name__} is not JSON-serializable")
+
+
+def _normalize_slot_extras(extras) -> dict | None:
+    """Validate and canonicalize optional per-slot custom `extras` dict (excluding core slot keys)."""
+    if extras is None:
+        return None
+    if not isinstance(extras, Mapping):
+        raise TypeError(f"slot extras must be a mapping or None, got {type(extras).__name__}")
+    out = {}
+    for k in sorted(extras):
+        if not isinstance(k, str):
+            raise TypeError(f"slot extras keys must be str, got {type(k).__name__}")
+        if k in _RESERVED_SLOT_EXTRAS:
+            continue
+        out[k] = _canonicalize_json_value(extras[k])
+    return out or None
+
+
+def _unpack_slot(entry) -> tuple[str, object, object, object, dict | None]:
+    """Unpack a 4-tuple `(name, at, normal, size)` or 5-tuple `(..., extras)` slot entry."""
+    n = len(entry)
+    if n == 4:
+        s_name, at, normal, sz = entry
+        return s_name, at, normal, sz, None
+    if n == 5:
+        s_name, at, normal, sz, extras = entry
+        return s_name, at, normal, sz, _normalize_slot_extras(extras)
+    raise ValueError(f"slot entry must be a 4-tuple or 5-tuple, got length {n}")
+
+
+def _rot_matrix_to_quat(rmat: np.ndarray) -> list[float]:
+    """Convert a right-handed 3x3 rotation matrix to canonical unit glTF `[x, y, z, w]`."""
+    m = np.asarray(rmat, dtype=np.float64)
+    tr = float(m[0, 0] + m[1, 1] + m[2, 2])
+    if tr > 0.0:
+        s = 2.0 * math.sqrt(tr + 1.0)
+        qw = 0.25 * s
+        qx = (m[2, 1] - m[1, 2]) / s
+        qy = (m[0, 2] - m[2, 0]) / s
+        qz = (m[1, 0] - m[0, 1]) / s
+    elif m[0, 0] > m[1, 1] and m[0, 0] > m[2, 2]:
+        s = 2.0 * math.sqrt(1.0 + m[0, 0] - m[1, 1] - m[2, 2])
+        qw = (m[2, 1] - m[1, 2]) / s
+        qx = 0.25 * s
+        qy = (m[0, 1] + m[1, 0]) / s
+        qz = (m[0, 2] + m[2, 0]) / s
+    elif m[1, 1] > m[2, 2]:
+        s = 2.0 * math.sqrt(1.0 + m[1, 1] - m[0, 0] - m[2, 2])
+        qw = (m[0, 2] - m[2, 0]) / s
+        qx = (m[0, 1] + m[1, 0]) / s
+        qy = 0.25 * s
+        qz = (m[1, 2] + m[2, 1]) / s
+    else:
+        s = 2.0 * math.sqrt(1.0 + m[2, 2] - m[0, 0] - m[1, 1])
+        qw = (m[1, 0] - m[0, 1]) / s
+        qx = (m[0, 2] + m[2, 0]) / s
+        qy = (m[1, 2] + m[2, 1]) / s
+        qz = 0.25 * s
+    q = np.array([qx, qy, qz, qw], dtype=np.float64)
+    q /= float(np.linalg.norm(q))
+    for idx in (3, 0, 1, 2):
+        if abs(q[idx]) > 1e-9:
+            if q[idx] < 0.0:
+                q = -q
+            break
+    return [round(float(v), 6) + 0.0 for v in q]
 
 
 def _quat_from_z_to(normal) -> list[float]:
-    """Unit quaternion `[x, y, z, w]` rotating `+Z` to unit vector `normal`."""
+    """Unit quaternion `[x, y, z, w]` aligning local `+Z` to `normal` while preserving world `+Y` up.
+
+    For non-vertical normals, local `+Y` is world `+Y` `(0, 1, 0)` projected orthogonal to
+    `normal`, and local `+X = cross(+Y, +Z)` completes the right-handed orthonormal basis.
+    For vertical normals `(0, ±1, 0)` (nearly collinear with world `+Y`), falls back
+    deterministically to world `-Z` (for `+Y`) or `+Z` (for `-Y`) as the up reference, producing
+    a pure ±90° X-axis rotation with local `+X = (1, 0, 0)`.
+    """
     n = np.asarray(normal, dtype=np.float64)
     ln = float(np.linalg.norm(n))
     if ln < 1e-12:
         return [0.0, 0.0, 0.0, 1.0]
-    n = n / ln
-    dot = float(n[2])
-    if dot > 1.0 - 1e-7:
-        return [0.0, 0.0, 0.0, 1.0]
-    if dot < -1.0 + 1e-7:
-        return [0.0, 1.0, 0.0, 0.0]
-    axis = np.cross(np.array([0.0, 0.0, 1.0]), n)
-    w = 1.0 + dot
-    q = np.array([axis[0], axis[1], axis[2], w], dtype=np.float64)
-    q /= float(np.linalg.norm(q))
-    return [round(float(v), 6) + 0.0 for v in q]
+    rz = n / ln
+    up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    proj = up - float(np.dot(up, rz)) * rz
+    proj_len = float(np.linalg.norm(proj))
+    if proj_len < 1e-6:
+        fallback = np.array([0.0, 0.0, -1.0 if rz[1] >= 0.0 else 1.0], dtype=np.float64)
+        proj = fallback - float(np.dot(fallback, rz)) * rz
+        proj_len = float(np.linalg.norm(proj))
+    ry = proj / proj_len
+    rx = np.cross(ry, rz)
+    rx /= float(np.linalg.norm(rx))
+    ry = np.cross(rz, rx)
+    ry /= float(np.linalg.norm(ry))
+    return _rot_matrix_to_quat(np.column_stack([rx, ry, rz]))
 
 
 def pack_glb(
@@ -188,18 +291,22 @@ def pack_glb(
     scene_nodes = [0]
     if slots:
         children = []
-        for s_name, at, normal, sz in slots:
+        for entry in slots:
+            s_name, at, normal, sz, custom_extras = _unpack_slot(entry)
             node_idx = len(nodes)
+            node_extras: dict = {
+                "slot": s_name,
+                "normal": [round(float(c), 6) + 0.0 for c in normal],
+                "size": [round(float(c), 6) + 0.0 for c in sz],
+            }
+            if custom_extras:
+                node_extras.update(custom_extras)
             nodes.append(
                 {
                     "name": f"slot:{s_name}",
                     "translation": [round(float(c), 6) + 0.0 for c in at],
                     "rotation": _quat_from_z_to(normal),
-                    "extras": {
-                        "slot": s_name,
-                        "normal": [round(float(c), 6) + 0.0 for c in normal],
-                        "size": [round(float(c), 6) + 0.0 for c in sz],
-                    },
+                    "extras": node_extras,
                 }
             )
             children.append(node_idx)
@@ -342,21 +449,33 @@ def bounds_of_gltf(doc: dict) -> tuple[np.ndarray, np.ndarray]:
     return lo, hi
 
 
-def extract_slots(doc: dict) -> list[tuple[str, list[float], list[float], list[float]]]:
-    """Read `slot:<name>` nodes from a glTF document."""
-    out = []
+def extract_slots(doc: dict, *, include_extras: bool | None = None) -> list[tuple]:
+    """Read `slot:<name>` nodes from a glTF document.
+
+    By default (`include_extras=None`), returns 4-tuples `(name, translation, normal, size)` for
+    slots without custom `extras` and 5-tuples `(name, translation, normal, size, custom_extras)`
+    when custom metadata keys beyond `("slot", "normal", "size")` are present (matching `m.named`
+    and round-tripping losslessly through `pack_glb(..., slots=...)`).
+    Pass `include_extras=True` for uniform 5-tuples (with `{}` when no custom keys exist), or
+    `include_extras=False` for uniform 4-tuples.
+    """
+    out: list[tuple] = []
     for n in doc.get("nodes", []):
         name = n.get("name", "")
         if name.startswith("slot:"):
-            ex = n.get("extras", {})
-            out.append(
-                (
-                    ex.get("slot", name[5:]),
-                    n.get("translation", [0.0, 0.0, 0.0]),
-                    ex.get("normal", [0.0, 0.0, 1.0]),
-                    ex.get("size", [0.0, 0.0]),
-                )
+            ex = n.get("extras")
+            ex_dict = ex if isinstance(ex, dict) else {}
+            custom = {k: v for k, v in ex_dict.items() if k not in _RESERVED_SLOT_EXTRAS}
+            base = (
+                ex_dict.get("slot", name[5:]),
+                n.get("translation", [0.0, 0.0, 0.0]),
+                ex_dict.get("normal", [0.0, 0.0, 1.0]),
+                ex_dict.get("size", [0.0, 0.0]),
             )
+            if include_extras is True or (include_extras is None and custom):
+                out.append((*base, custom))
+            else:
+                out.append(base)
     return out
 
 

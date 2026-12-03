@@ -170,7 +170,8 @@ def _slot_markers_glb(slots: list[tuple]) -> tuple[dict, list[bytes]] | None:
     if not slots:
         return None
     p = Model(laid=True)
-    for _, at, normal, sz in slots:
+    for entry in slots:
+        _, at, normal, sz, _ = glb_mod._unpack_slot(entry)
         n = np.asarray(normal, float)
         ln = float(np.linalg.norm(n))
         n = n / ln if ln > 1e-9 else np.array([0.0, 0.0, 1.0])

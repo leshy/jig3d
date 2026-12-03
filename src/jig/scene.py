@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from contextlib import contextmanager
+import copy
 from dataclasses import dataclass
 import hashlib
 import importlib.util
@@ -16,7 +17,7 @@ import sys
 
 import numpy as np
 
-from . import _lay, _places, _plane
+from . import _lay, _places, _plane, glb as _glb
 from ._features import Features, painted
 from .materials import Palette
 from .sculpt import QuadCage
@@ -251,11 +252,15 @@ class Model(Features):
             for R, t in transforms:
                 self.points.append((name, R @ v_arr + t, fits, on))
 
-        for nm, a, m, sz in child.named:
+        for entry in child.named:
+            nm, a, m, sz, ex = _glb._unpack_slot(entry)
             a_v = np.asarray(a, float)
             m_v = np.asarray(m, float)
             for R, t in transforms:
-                self.named.append((nm, R @ a_v + t, R @ m_v, sz))
+                if ex:
+                    self.named.append((nm, R @ a_v + t, R @ m_v, sz, copy.deepcopy(ex)))
+                else:
+                    self.named.append((nm, R @ a_v + t, R @ m_v, sz))
 
         self._invalidate_mesh()
 
@@ -485,12 +490,16 @@ class Model(Features):
         h.update(b"\0tri")
         h.update(tri_a.astype("<u4").tobytes())
         h.update(b"\0slots")
-        for nm, a, m, sz in self.named:
+        for entry in self.named:
+            nm, a, m, sz, ex = _glb._unpack_slot(entry)
             nm_b = nm.encode("utf-8")
             h.update(struct.pack("<I", len(nm_b)) + nm_b)
             h.update(_canonical_array(a, 5).tobytes())
             h.update(_canonical_array(m, 5).tobytes())
             h.update(_canonical_array(sz, 5).tobytes())
+            if ex:
+                h.update(b"\0extras")
+                h.update(json.dumps(ex, sort_keys=True, separators=(",", ":")).encode("utf-8"))
         h.update(b"\0meta")
         meta_json = json.dumps(
             {"export_mode": mode, "materials": mat_records},
@@ -562,9 +571,11 @@ class Model(Features):
             rows.append(f"warning :{ln} {text}")
         if self.named:
             rows.append("slots:")
-            for nm, a, m, sz in self.named:
+            for entry in self.named:
+                nm, a, m, sz, ex = _glb._unpack_slot(entry)
+                suffix = f"  extras {json.dumps(ex, sort_keys=True)}" if ex else ""
                 rows.append(
-                    f"  {nm:<14} at ({a[0]:.3f}, {a[1]:.3f}, {a[2]:.3f})  normal ({m[0]:.2f}, {m[1]:.2f}, {m[2]:.2f})  size {sz[0]:.3f} x {sz[1]:.3f}"
+                    f"  {nm:<14} at ({a[0]:.3f}, {a[1]:.3f}, {a[2]:.3f})  normal ({m[0]:.2f}, {m[1]:.2f}, {m[2]:.2f})  size {sz[0]:.3f} x {sz[1]:.3f}{suffix}"
                 )
         if self.drawn_parts:
             rows.append("parts by line (pass LINE to inspect face sizes):")

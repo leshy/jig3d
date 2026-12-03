@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import copy
 import hashlib
 
 import numpy as np
 
-from . import _places
+from . import _places, glb as _glb
 
 LIFT = 0.001  # metres a recess cutter starts outside its face (never coplanar)
 MARK = 0.0003  # metres a surface mark stands proud of its face
@@ -241,11 +242,16 @@ class Features:
             solid = s if solid is None else solid | s
         return self._draw("put", solid, role, mark=True)
 
-    def slot(self, name, place, size=None):
-        """Record a named attachment slot (exported as a `slot:<name>` node in the `.glb`)."""
+    def slot(self, name, place, size=None, extras=None):
+        """Record a named attachment slot (exported as a `slot:<name>` node in the `.glb`).
+
+        Optional `extras` mapping attaches custom JSON-serializable metadata keys onto the glTF
+        slot node's `extras` alongside the built-in `slot`, `normal`, and `size` fields.
+        """
         names = list(name) if isinstance(name, (list, tuple)) else [name]
         (f,) = _places.flatten(place)
         size = size or (getattr(f, "w", 0.0), getattr(f, "h", 0.0))
+        norm_extras = _glb._normalize_slot_extras(extras)
         at, n = f.origin, f.z
         if not f.world and self._frames:
             R, t = self._frames[-1]
@@ -253,9 +259,13 @@ class Features:
         spots = [(at, n)]
         for R, t in self._mirrors:
             spots += [(R @ a + t, R @ m) for a, m in spots]
+        sz_tuple = tuple(float(x) for x in size)
         for nm, (a, m) in zip(names, spots):
-            self.named.append((nm, a, m, tuple(float(x) for x in size)))
-            self._point(nm, a, tuple(float(x) for x in size), None)
+            if norm_extras:
+                self.named.append((nm, a, m, sz_tuple, copy.deepcopy(norm_extras)))
+            else:
+                self.named.append((nm, a, m, sz_tuple))
+            self._point(nm, a, sz_tuple, None)
 
 
 def repaint(mesh_data, painted, palette):
