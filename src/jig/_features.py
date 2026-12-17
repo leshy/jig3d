@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 import copy
 import hashlib
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from . import _places, glb as _glb
+
+if TYPE_CHECKING:
+    from ._places import Face, Frame
+    from .materials import Palette
+    from .words import Outline, Solid
 
 LIFT = 0.001  # metres a recess cutter starts outside its face (never coplanar)
 MARK = 0.0003  # metres a surface mark stands proud of its face
@@ -18,14 +25,20 @@ ON = 1e-5  # metres tolerance for matching triangles on a plane
 class Part:
     """Returned by `p.put(...)`; exposes semantic face picking (`.face()`, `.faces()`)."""
 
-    def __init__(self, solid, role):
+    def __init__(self, solid: Solid, role: Any) -> None:
         self.solid, self.role = solid, role
         solid.part = self
 
-    def face(self, word, flat=False):
+    def face(self, word: str, flat: bool = False) -> Face:
         return self.solid.face(word, flat=flat)
 
-    def faces(self, word=None, by=None, flat=False, islands=False):
+    def faces(
+        self,
+        word: str | None = None,
+        by: str | None = None,
+        flat: bool = False,
+        islands: bool = False,
+    ) -> list[Face]:
         return self.solid.faces(word, by, flat=flat, islands=islands)
 
 
@@ -87,7 +100,7 @@ class Features:
         return part
 
     @contextmanager
-    def on(self, place):
+    def on(self, place: Frame | Sequence[Any]) -> Iterator[None]:
         """Place everything stated inside relative to `place` (a Face or Frame)."""
         (f,) = _places.flatten(place)
         R, t = f.R, f.origin
@@ -101,7 +114,7 @@ class Features:
             self._frames.pop()
 
     @contextmanager
-    def mirror(self, axis):
+    def mirror(self, axis: str) -> Iterator[None]:
         """Draw everything stated inside twice: as stated and mirrored across the active frame's `axis` plane."""
         R, t = self._frames[-1] if self._frames else (np.eye(3), np.zeros(3))
         self._mirrors.append(_places.mirror_of(_places.Frame(t, R), axis))
@@ -110,7 +123,7 @@ class Features:
         finally:
             self._mirrors.pop()
 
-    def paint(self, faces, role):
+    def paint(self, faces: Face | Frame | Sequence[Any], role: Any) -> None:
         """Repaint specific faces in another material role (0 extra triangles)."""
         for f in _places.flatten(faces):
             host = f.part.role if getattr(f, "part", None) is not None else None
@@ -176,7 +189,14 @@ class Features:
             return _places.Frame(R0 @ place.origin + t0, R0 @ place.R, True, place.role)
         return place
 
-    def inset(self, face, spec, depth, role=None, mouth=0.0):
+    def inset(
+        self,
+        face: Frame,
+        spec: float | Outline | Sequence[tuple[float, float]],
+        depth: float,
+        role: Any = None,
+        mouth: float = 0.0,
+    ) -> Face:
         """Recess into a face/frame (or raised panel if `depth < 0`); returns the floor Face."""
         from .words import _outline, extrude
 
@@ -210,7 +230,17 @@ class Features:
         world = np.array([[face.origin + u * face.x + v * face.y - depth * n for u, v in t] for t in tris])
         return _places.Face(n, d - depth, world, None, face.world, "floor", face.role, xy=(face.x, face.y))
 
-    def slots(self, face, region, n, depth, role="trim", mouth=0.0, along="u", bar_role=None):
+    def slots(
+        self,
+        face: Frame,
+        region: Outline | Sequence[tuple[float, float]],
+        n: int,
+        depth: float,
+        role: Any = "trim",
+        mouth: float = 0.0,
+        along: str = "u",
+        bar_role: Any = None,
+    ) -> Face:
         """`n` vent/grille slots in `region`: one recess (floor `role`) + `n - 1` bars (`bar_role`)."""
         from .words import _outline, block
 
@@ -232,7 +262,12 @@ class Features:
             self.put((bar.chamfer(mouth, "out") if mouth else bar).on(bars), bar_paint)
         return floor
 
-    def mark(self, face, outlines, role):
+    def mark(
+        self,
+        face: Frame,
+        outlines: Outline | Sequence[Any],
+        role: Any,
+    ) -> Part:
         """Flat surface patches 0.3 mm proud of `face` (stripes, indicator strips, plates)."""
         from .words import _outline, extrude
 
@@ -242,7 +277,13 @@ class Features:
             solid = s if solid is None else solid | s
         return self._draw("put", solid, role, mark=True)
 
-    def slot(self, name, place, size=None, extras=None):
+    def slot(
+        self,
+        name: str | Sequence[str],
+        place: Frame | Sequence[Any],
+        size: Sequence[float] | None = None,
+        extras: Mapping[str, Any] | None = None,
+    ) -> None:
         """Record a named attachment slot (exported as a `slot:<name>` node in the `.glb`).
 
         Optional `extras` mapping attaches custom JSON-serializable metadata keys onto the glTF
@@ -268,7 +309,11 @@ class Features:
             self._point(nm, a, sz_tuple, None)
 
 
-def repaint(mesh_data, painted, palette):
+def repaint(
+    mesh_data: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    painted: Sequence[tuple[Any, ...]],
+    palette: Palette,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Apply face and cut material repaints to `(pos, nor, mat_ids, tri)`."""
     if not painted:
         return mesh_data
@@ -337,7 +382,7 @@ def _within(pts, ftris, fn):
     return hit
 
 
-def painted(m, paints):
+def painted(m: Any, paints: Sequence[tuple[Any, ...]]) -> Any:
     """Wrap a Mesh/Laid so face/cut repaints apply after meshing and enter its digest."""
     if not paints:
         return m

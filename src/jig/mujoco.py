@@ -59,7 +59,7 @@ def _vec3(arr: np.ndarray, decimals: int = 6) -> tuple[float, float, float]:
 
 
 def _mat_to_quat_xyzw(R: np.ndarray) -> tuple[float, float, float, float]:
-    """Convert a 3x3 right-handed rotation matrix to unit `(x, y, z, w)` quaternion."""
+    """Convert a 3x3 right-handed rotation matrix to a deterministic unit `(x, y, z, w)` quaternion."""
     m00, m01, m02 = float(R[0, 0]), float(R[0, 1]), float(R[0, 2])
     m10, m11, m12 = float(R[1, 0]), float(R[1, 1]), float(R[1, 2])
     m20, m21, m22 = float(R[2, 0]), float(R[2, 1]), float(R[2, 2])
@@ -92,9 +92,25 @@ def _mat_to_quat_xyzw(R: np.ndarray) -> tuple[float, float, float, float]:
     if norm < 1e-12:
         return (0.0, 0.0, 0.0, 1.0)
     x, y, z, w = x / norm, y / norm, z / norm, w / norm
-    if w < 0.0:
+    # Canonical hemisphere: prefer w > 0; for 180-deg rotations (w ~ 0), first non-zero component > 0.
+    if w < -1e-12 or (abs(w) <= 1e-12 and next((c for c in (x, y, z) if abs(c) > 1e-12), 1.0) < 0.0):
         x, y, z, w = -x, -y, -z, -w
-    return (_clean_float(x), _clean_float(y), _clean_float(z), _clean_float(w))
+    if abs(x) < 1e-9 and abs(y) < 1e-9 and abs(z) < 1e-9:
+        return (0.0, 0.0, 0.0, 1.0)
+    # Quantize before final normalization for cross-platform determinism while keeping exact float64 unit length.
+    qx = 0.0 if abs(x) < 1e-12 else round(x, 9)
+    qy = 0.0 if abs(y) < 1e-12 else round(y, 9)
+    qz = 0.0 if abs(z) < 1e-12 else round(z, 9)
+    qw = 0.0 if abs(w) < 1e-12 else round(w, 9)
+    qnorm = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+    if qnorm < 1e-12:
+        return (0.0, 0.0, 0.0, 1.0)
+    return (
+        0.0 if qx == 0.0 else qx / qnorm,
+        0.0 if qy == 0.0 else qy / qnorm,
+        0.0 if qz == 0.0 else qz / qnorm,
+        0.0 if qw == 0.0 else qw / qnorm,
+    )
 
 
 def _quat_xyzw_to_wxyz(q: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
@@ -116,11 +132,78 @@ def _quat_xyzw_to_mat(q: tuple[float, float, float, float]) -> np.ndarray:
 def _basis_with_z(w: np.ndarray) -> np.ndarray:
     """Build a right-handed 3x3 orthonormal basis whose +Z column equals unit vector `w`."""
     z_ax = w / np.linalg.norm(w)
+    if float(z_ax[2]) >= 1.0 - 1e-6:
+        return np.eye(3, dtype=np.float64)
     ref = np.array([1.0, 0.0, 0.0]) if abs(float(z_ax[0])) < 0.9 else np.array([0.0, 1.0, 0.0])
     x_ax = np.cross(ref, z_ax)
     x_ax /= np.linalg.norm(x_ax)
     y_ax = np.cross(z_ax, x_ax)
     return np.column_stack((x_ax, y_ax, z_ax))
+
+
+# All 24 proper right-handed signed axis permutations `(perm, signs)` of an oriented box.
+_BOX_SYMMETRIES: tuple[tuple[tuple[int, int, int], tuple[float, float, float]], ...] = (
+    ((0, 1, 2), (1.0, 1.0, 1.0)),
+    ((0, 1, 2), (1.0, -1.0, -1.0)),
+    ((0, 1, 2), (-1.0, 1.0, -1.0)),
+    ((0, 1, 2), (-1.0, -1.0, 1.0)),
+    ((0, 2, 1), (1.0, 1.0, -1.0)),
+    ((0, 2, 1), (1.0, -1.0, 1.0)),
+    ((0, 2, 1), (-1.0, 1.0, 1.0)),
+    ((0, 2, 1), (-1.0, -1.0, -1.0)),
+    ((1, 0, 2), (1.0, 1.0, -1.0)),
+    ((1, 0, 2), (1.0, -1.0, 1.0)),
+    ((1, 0, 2), (-1.0, 1.0, 1.0)),
+    ((1, 0, 2), (-1.0, -1.0, -1.0)),
+    ((1, 2, 0), (1.0, 1.0, 1.0)),
+    ((1, 2, 0), (1.0, -1.0, -1.0)),
+    ((1, 2, 0), (-1.0, 1.0, -1.0)),
+    ((1, 2, 0), (-1.0, -1.0, 1.0)),
+    ((2, 0, 1), (1.0, 1.0, 1.0)),
+    ((2, 0, 1), (1.0, -1.0, -1.0)),
+    ((2, 0, 1), (-1.0, 1.0, -1.0)),
+    ((2, 0, 1), (-1.0, -1.0, 1.0)),
+    ((2, 1, 0), (1.0, 1.0, -1.0)),
+    ((2, 1, 0), (1.0, -1.0, 1.0)),
+    ((2, 1, 0), (-1.0, 1.0, 1.0)),
+    ((2, 1, 0), (-1.0, -1.0, -1.0)),
+)
+
+
+def _canonicalize_box(
+    R: np.ndarray,
+    size: tuple[float, float, float],
+) -> tuple[np.ndarray, tuple[float, float, float]]:
+    """Pick the equivalent right-handed box frame closest to identity (exact identity if axis-aligned)."""
+    best_trace = -4.0
+    best_perm = (0, 1, 2)
+    best_signs = (1.0, 1.0, 1.0)
+    for perm, signs in _BOX_SYMMETRIES:
+        tr = (
+            signs[0] * float(R[0, perm[0]])
+            + signs[1] * float(R[1, perm[1]])
+            + signs[2] * float(R[2, perm[2]])
+        )
+        if tr > best_trace + 1e-12:
+            best_trace = tr
+            best_perm = perm
+            best_signs = signs
+
+    R_can = np.column_stack(
+        (
+            best_signs[0] * R[:, best_perm[0]],
+            best_signs[1] * R[:, best_perm[1]],
+            best_signs[2] * R[:, best_perm[2]],
+        )
+    )
+    s_can = (size[best_perm[0]], size[best_perm[1]], size[best_perm[2]])
+    if (
+        float(R_can[0, 0]) >= 1.0 - 1e-6
+        and float(R_can[1, 1]) >= 1.0 - 1e-6
+        and float(R_can[2, 2]) >= 1.0 - 1e-6
+    ):
+        R_can = np.eye(3, dtype=np.float64)
+    return R_can, s_can
 
 
 @dataclass(frozen=True)
@@ -250,8 +333,8 @@ def _geom_from_dict(d: Mapping[str, Any]) -> MujocoGeom:
     raise ValueError(f"Unknown MujocoGeom kind: {kind!r}")
 
 
-def _fmt_floats(vals: tuple[float, ...] | list[float]) -> str:
-    return " ".join(f"{v:.6g}" for v in vals)
+def _fmt_floats(vals: tuple[float, ...] | list[float], sig: int = 6) -> str:
+    return " ".join(f"{v:.{sig}g}" for v in vals)
 
 
 @dataclass(frozen=True)
@@ -415,7 +498,7 @@ class MujocoAsset:
             attrs: dict[str, str] = {
                 "name": g.name,
                 "pos": _fmt_floats(g.pos),
-                "quat": _fmt_floats(_quat_xyzw_to_wxyz(g.quat_xyzw)),
+                "quat": _fmt_floats(_quat_xyzw_to_wxyz(g.quat_xyzw), sig=9),
                 "rgba": _fmt_floats(g.rgba),
             }
             if isinstance(g, MujocoBox):
@@ -476,11 +559,11 @@ class MujocoAsset:
 # ---------------------------------------------------------------------------
 
 
-def _rot_planes(planes: list[tuple], R: np.ndarray) -> list[tuple]:
+def _rot_planes(planes: list[tuple[Any, ...]], R: np.ndarray) -> list[tuple[Any, ...]]:
     return [(R @ np.asarray(n, dtype=np.float64), float(d), st, sm) for n, d, st, sm in planes]
 
 
-def _part_aabb(planes: list[tuple]) -> tuple[np.ndarray, np.ndarray] | None:
+def _part_aabb(planes: list[tuple[Any, ...]]) -> tuple[np.ndarray, np.ndarray] | None:
     faces, bounded = _plane._faces_bounded(planes)
     if not bounded or not faces:
         return None
@@ -492,11 +575,11 @@ def _aabb_overlap(a: tuple[np.ndarray, np.ndarray], b: tuple[np.ndarray, np.ndar
     return bool(np.all(a[0] <= b[1] + eps) and np.all(b[0] <= a[1] + eps))
 
 
-def _prune_planes(planes: list[tuple], faces: list[tuple[int, list[tuple[float, float, float]]]]) -> list[tuple]:
+def _prune_planes(planes: list[tuple[Any, ...]], faces: list[tuple[int, list[tuple[float, float, float]]]]) -> list[tuple[Any, ...]]:
     return [planes[idx] for idx, _ in faces]
 
 
-def _subtract_convex_part(part: list[tuple], cutter: list[tuple], cutter_aabb: tuple[np.ndarray, np.ndarray] | None) -> list[list[tuple]]:
+def _subtract_convex_part(part: list[tuple[Any, ...]], cutter: list[tuple[Any, ...]], cutter_aabb: tuple[np.ndarray, np.ndarray] | None) -> list[list[tuple[Any, ...]]]:
     """Exact convex decomposition of `part \\ cutter` via half-space splitting."""
     pa = _part_aabb(part)
     if pa is None:
@@ -509,7 +592,7 @@ def _subtract_convex_part(part: list[tuple], cutter: list[tuple], cutter_aabb: t
     if not inter_bounded or not inter_faces:
         return [part]
 
-    kept: list[list[tuple]] = []
+    kept: list[list[tuple[Any, ...]]] = []
     rem = list(part)
     for n, d, *_ in cutter:
         n_arr = np.asarray(n, dtype=np.float64)
@@ -525,13 +608,13 @@ def _subtract_convex_part(part: list[tuple], cutter: list[tuple], cutter_aabb: t
     return kept
 
 
-def _apply_cuts(parts: list[list[tuple]], cutters: list[list[tuple]]) -> list[list[tuple]]:
+def _apply_cuts(parts: list[list[tuple[Any, ...]]], cutters: list[list[tuple[Any, ...]]]) -> list[list[tuple[Any, ...]]]:
     current = list(parts)
     for cutter in cutters:
         ca = _part_aabb(cutter)
         if ca is None:
             continue
-        nxt: list[list[tuple]] = []
+        nxt: list[list[tuple[Any, ...]]] = []
         for p in current:
             nxt.extend(_subtract_convex_part(p, cutter, ca))
         current = nxt
@@ -554,7 +637,7 @@ def _unique_vertices(faces: list[tuple[int, list[tuple[float, float, float]]]], 
 
 
 def _try_box(
-    planes: list[tuple],
+    planes: list[tuple[Any, ...]],
     faces: list[tuple[int, list[tuple[float, float, float]]]],
 ) -> tuple[tuple[float, float, float], tuple[float, float, float, float], tuple[float, float, float]] | None:
     """Recognize an exact oriented 6-face rectangular box from its active half-space faces."""
@@ -601,11 +684,12 @@ def _try_box(
 
     center = 0.5 * (d_up - d_un) * u + 0.5 * (d_vp - d_vn) * v + 0.5 * (d_wp - d_wn) * w
     R = np.column_stack((u, v, w))
+    R, (sx, sy, sz) = _canonicalize_box(R, (sx, sy, sz))
     return _vec3(center), _mat_to_quat_xyzw(R), (_clean_float(sx), _clean_float(sy), _clean_float(sz))
 
 
 def _try_cylinder(
-    planes: list[tuple],
+    planes: list[tuple[Any, ...]],
     faces: list[tuple[int, list[tuple[float, float, float]]]],
 ) -> tuple[tuple[float, float, float], tuple[float, float, float, float], float, float] | None:
     """Recognize an exact regular cylindrical prism (`N >= 6` side faces + 2 parallel caps)."""
@@ -666,6 +750,10 @@ def _try_cylinder(
     # Area-equivalent cylinder radius: exact inverse of `jig.cyl(..., r)` and tight fit for `ngon`.
     n_sides = len(side_indices)
     radius = _clean_float(math.sqrt(n_sides * mean_a * mean_v * math.sin(math.pi / n_sides) / math.pi))
+    # Canonicalize cylinder axis sign (largest-magnitude component positive, preferring +Z).
+    dom = int(np.argmax(np.abs(w)))
+    if float(w[dom]) < 0.0:
+        w = -w
     R = _basis_with_z(w)
     return _vec3(c_mid), _mat_to_quat_xyzw(R), radius, _clean_float(height)
 
@@ -692,7 +780,8 @@ def _fit_tight_obb(verts: np.ndarray) -> tuple[tuple[float, float, float], tuple
     lo, hi = local.min(axis=0), local.max(axis=0)
     size = np.maximum(hi - lo, 1e-4)
     center = mean + R @ (0.5 * (lo + hi))
-    return _vec3(center), _mat_to_quat_xyzw(R), (_clean_float(size[0]), _clean_float(size[1]), _clean_float(size[2]))
+    R, (sx, sy, sz) = _canonicalize_box(R, (float(size[0]), float(size[1]), float(size[2])))
+    return _vec3(center), _mat_to_quat_xyzw(R), (_clean_float(sx), _clean_float(sy), _clean_float(sz))
 
 
 def _mat_rgba(model: Model, mat_id: int) -> tuple[float, float, float, float]:
@@ -761,7 +850,7 @@ def export_mujoco(
     puts: list[PlacedPut] = model.resolved_puts()
 
     # Pre-rotate all cuts once in target coordinates.
-    cuts_by_idx: list[tuple[int, frozenset[int] | None, list[list[tuple]]]] = []
+    cuts_by_idx: list[tuple[int, frozenset[int] | None, list[list[tuple[Any, ...]]]]] = []
     for put in puts:
         if put.material_id is None:
             cuts_by_idx.append((put.index, put.cut_of, [_rot_planes(c, R_up) for c in put.parts]))
@@ -778,7 +867,7 @@ def export_mujoco(
         rotated_parts = [_rot_planes(p, R_up) for p in put.parts]
 
         # Apply any later cuts targeting this put.
-        applicable_cutters: list[list[tuple]] = []
+        applicable_cutters: list[list[tuple[Any, ...]]] = []
         for c_idx, c_of, c_parts in cuts_by_idx:
             if c_idx > put.index and (c_of is None or put.index in c_of):
                 applicable_cutters.extend(c_parts)
@@ -854,12 +943,13 @@ def export_mujoco(
         nlen = float(np.linalg.norm(nor_v))
         if nlen > 1e-12:
             nor_v = nor_v / nlen
+        sz_arr = np.asarray(sz_raw, dtype=np.float64).reshape(-1)
         slots.append(
             MujocoSlot(
                 name=str(nm),
                 pos=_vec3(at_v),
                 normal=_vec3(nor_v),
-                size_uv=(_clean_float(float(sz_raw[0])), _clean_float(float(sz_raw[1]))),
+                size_uv=(_clean_float(float(sz_arr[0])), _clean_float(float(sz_arr[1]))),
                 extras=dict(ex) if ex else {},
             )
         )
@@ -945,7 +1035,7 @@ def to_mjspec(
 ) -> Any:
     """Compile a `MujocoAsset` into a `mujoco.MjSpec` (lazily imports optional `mujoco`)."""
     try:
-        import mujoco
+        import mujoco  # type: ignore[import-untyped]
     except ImportError as exc:
         raise ImportError(
             "jig.mujoco.to_mjspec requires the optional `mujoco` package (`pip install 'jig3d[mujoco]'`)."

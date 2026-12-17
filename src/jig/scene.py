@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 import copy
 from dataclasses import dataclass
@@ -14,11 +15,12 @@ import os
 from pathlib import Path
 import struct
 import sys
+from typing import Any, overload
 
 import numpy as np
 
 from . import _lay, _places, _plane, glb as _glb
-from ._features import Features, painted
+from ._features import Features, Part, painted
 from .materials import Palette
 from .sculpt import QuadCage
 from .solid import contains as _solid_contains
@@ -167,13 +169,19 @@ class Model(Features):
         self.statements.append((kind, parts, paint, options, line))
         self._invalidate_mesh()
 
-    def put(self, solid_or_cage, material, smooth: bool = False):
+    @overload
+    def put(self, solid_or_cage: QuadCage, material: Any, smooth: bool = False) -> QuadCage: ...
+
+    @overload
+    def put(self, solid_or_cage: Any, material: Any, smooth: bool = False) -> Part: ...
+
+    def put(self, solid_or_cage: Any, material: Any, smooth: bool = False) -> Part | QuadCage:
         """Draw a hard-surface `Solid` (or list of Solids) OR an organic `QuadCage` in `material`."""
         if isinstance(solid_or_cage, QuadCage):
             return self.sculpt(solid_or_cage, material, smooth=smooth)
         return self._draw("put", solid_or_cage, material)
 
-    def sculpt(self, cage: QuadCage, material, smooth: bool = False) -> QuadCage:
+    def sculpt(self, cage: QuadCage, material: Any, smooth: bool = False) -> QuadCage:
         """Emit an organic `QuadCage` into the model, honoring active `with p.on`, `with p.mirror`, and `with p.pose`."""
         f = _caller()
         line = (f.f_code.co_filename, f.f_lineno)
@@ -190,11 +198,17 @@ class Model(Features):
         self._invalidate_mesh()
         return copies[0]
 
-    def cut(self, solid, role=None, mouth=0.0, of=None):
+    def cut(
+        self,
+        solid: Any,
+        role: Any = None,
+        mouth: float = 0.0,
+        of: Part | Iterable[Part] | None = None,
+    ) -> Part:
         """Boolean-subtract `solid` from earlier puts (or only `of=` Parts); `mouth` adds a 45° bevel rim."""
         return self._cut(solid, role, mouth, of=of)
 
-    def detail(self, solid, material):
+    def detail(self, solid: Any, material: Any) -> Part:
         """Alias for `put` (compatibility with scripts distinguishing thin surface details)."""
         return self.put(solid, material)
 
@@ -210,7 +224,13 @@ class Model(Features):
             transforms = [(R_p @ R_i, R_p @ t_i + t_p) for R_i, t_i in transforms]
         return transforms
 
-    def place(self, sub, at=(0, 0, 0), turn=0, **knobs):
+    def place(
+        self,
+        sub: Callable[..., Any],
+        at: Sequence[float] | np.ndarray = (0.0, 0.0, 0.0),
+        turn: float = 0.0,
+        **knobs: Any,
+    ) -> None:
         """Place a reusable sub-model function `sub(p, **knobs)` at `at`, turned `turn` degrees about Y."""
         child = Model(laid=self.laid, palette=self.palette)
         sub(child, **knobs)
@@ -278,10 +298,17 @@ class Model(Features):
         self._invalidate_mesh()
 
     @contextmanager
-    def pose(self, name, hinge=None, turn=(0, 0), at=0.0, slide=None):
+    def pose(
+        self,
+        name: str,
+        hinge: tuple[Sequence[float] | np.ndarray, Sequence[float] | np.ndarray] | None = None,
+        turn: tuple[float, float] = (0.0, 0.0),
+        at: float = 0.0,
+        slide: Sequence[float] | np.ndarray | None = None,
+    ) -> Iterator[None]:
         """Articulate everything inside around a hinge line `(a, b)` or along a `slide` vector at parameter `at` in 0..1."""
-        self.hinges[name] = None if slide is not None else tuple(np.asarray(v, float) for v in hinge)
         if slide is not None:
+            self.hinges[name] = None
             slide_v = np.asarray(slide, float)
             slide_len = float(np.linalg.norm(slide_v))
             axis = (slide_v / slide_len) if slide_len > 1e-12 else np.array([0.0, 0.0, 1.0])
@@ -296,6 +323,9 @@ class Model(Features):
             t = slide_v * at
             R = np.eye(3)
         else:
+            if hinge is None:
+                raise ValueError(f"pose({name!r}): pass either hinge=(a, b) or slide=(dx, dy, dz)")
+            self.hinges[name] = tuple(np.asarray(v, float) for v in hinge)
             a, b = (np.asarray(v, float) for v in hinge)
             axis_raw = b - a
             axis_len = float(np.linalg.norm(axis_raw))
@@ -317,23 +347,29 @@ class Model(Features):
         finally:
             self._poses.pop()
 
-    def point(self, name, at, fits=None, on=None):
+    def point(
+        self,
+        name: str,
+        at: Sequence[float] | np.ndarray,
+        fits: Any = None,
+        on: Any = None,
+    ) -> None:
         v = np.asarray(at, float)
         if self._frames:
             R, t = self._frames[-1]
             v = R @ v + t
         self._point(name, v, fits, on)
 
-    def _point(self, name, v, fits, on):
+    def _point(self, name: str, v: np.ndarray, fits: Any, on: Any) -> None:
         for _, _, spot, *_ in reversed(self._poses):
             v = spot(v)
         self.points.append((name, v, fits, on))
 
-    def budget(self, n: int):
+    def budget(self, n: int) -> None:
         """Declare a target triangle budget for this model."""
         self.triangles = int(n)
 
-    def box(self, lo, hi):
+    def box(self, lo: Sequence[float] | np.ndarray, hi: Sequence[float] | np.ndarray) -> None:
         """Pin the CSG bounding box to `lo..hi`."""
         self.pinned = (tuple(lo), tuple(hi))
         self._invalidate_mesh()
@@ -458,7 +494,7 @@ class Model(Features):
         self._mesh_cache_key_stored = post_key
         return mesh
 
-    def build_mesh(self):
+    def build_mesh(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Compile all CSG solids and QuadCage sculpts into `(pos f32, nor f32, mat_ids u16, tri u32)`."""
         pos, nor, pnt, tri = self._cached_mesh()
         return pos.copy(), nor.copy(), pnt.copy(), tri.copy()

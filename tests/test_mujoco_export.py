@@ -85,20 +85,40 @@ def test_public_exports_and_import_hygiene():
 
 def test_analytic_box_recognition_axis_aligned_and_rotated():
     m = Model()
-    m.put(box(-0.5, 0.5, 0.0, 0.4, -0.2, 0.2), "body")
+    # Asymmetric extents so axis permutation is detectable: jig X=1.0, Y=0.4 (height), Z=0.6 (depth)
+    m.put(box(-0.5, 0.5, 0.0, 0.4, -0.3, 0.3), "body")
     m.put(block(0.3, 0.2, 0.1).turn("x", 25).turn("y", 37).move(1.0, 0.5, 0.0), "panel")
+    # Pure yaw about jig Y (+30 deg) -> pure yaw about world Z in Z-up
+    m.put(block(0.6, 0.2, 0.4).turn("y", 30).move(-1.0, 0.1, 0.0), "trim")
 
     asset = export_mujoco(m, name="boxes", up="z")
-    assert asset.counts == {"box": 2, "cylinder": 0, "hull": 0, "total": 2}
+    assert asset.counts == {"box": 3, "cylinder": 0, "hull": 0, "total": 3}
 
-    b0, b1 = asset.geoms
-    assert isinstance(b0, MujocoBox) and isinstance(b1, MujocoBox)
-    # First box: jig (W=1.0, H=0.4, D=0.4) -> Z-up bounds [x:-0.5..0.5, y:-0.2..0.2, z:0.0..0.4]
+    b0, b1, b2 = asset.geoms
+    assert isinstance(b0, MujocoBox) and isinstance(b1, MujocoBox) and isinstance(b2, MujocoBox)
+    # Axis-aligned box under up="z" is canonicalized to identity quat + world (sx, sy, sz) = (1.0, 0.6, 0.4)
     assert np.allclose(b0.pos, (0.0, 0.0, 0.2), atol=1e-5)
-    assert sorted(b0.size) == pytest.approx([0.4, 0.4, 1.0], abs=1e-4)
-    # Second rotated box preserves exact side lengths (0.1, 0.2, 0.3)
+    assert b0.quat_xyzw == (0.0, 0.0, 0.0, 1.0)
+    assert b0.size == pytest.approx((1.0, 0.6, 0.4), abs=1e-4)
+
+    # Arbitrary 3D rotated box preserves exact side lengths (0.1, 0.2, 0.3) and strict unit quaternion
     assert sorted(b1.size) == pytest.approx([0.1, 0.2, 0.3], abs=1e-4)
+    assert math.sqrt(sum(c * c for c in b1.quat_xyzw)) == pytest.approx(1.0, abs=1e-12)
+
+    # Yaw-only box stays a pure Z-axis yaw (qx == qy == 0) with world height along Z (sz == 0.2)
+    assert b2.quat_xyzw[0] == pytest.approx(0.0, abs=1e-9)
+    assert b2.quat_xyzw[1] == pytest.approx(0.0, abs=1e-9)
+    assert math.sqrt(sum(c * c for c in b2.quat_xyzw)) == pytest.approx(1.0, abs=1e-12)
+    assert b2.size[2] == pytest.approx(0.2, abs=1e-4)
+    assert sorted(b2.size[:2]) == pytest.approx([0.4, 0.6], abs=1e-4)
     assert np.allclose(asset.bounds_min[2], 0.0, atol=1e-4)
+
+    # up="y" also keeps axis-aligned boxes canonical with world (sx, sy, sz) = (1.0, 0.4, 0.6)
+    asset_y = export_mujoco(m, name="boxes_y", up="y")
+    b0_y = asset_y.geoms[0]
+    assert isinstance(b0_y, MujocoBox)
+    assert b0_y.quat_xyzw == (0.0, 0.0, 0.0, 1.0)
+    assert b0_y.size == pytest.approx((1.0, 0.4, 0.6), abs=1e-4)
 
 
 def test_analytic_cylinder_recognition_and_disable_flag():
@@ -115,6 +135,9 @@ def test_analytic_cylinder_recognition_and_disable_flag():
     assert c0.radius == pytest.approx(0.05, abs=1e-3)
     assert c0.height == pytest.approx(0.6, abs=1e-4)
     assert np.allclose(c0.pos, (0.0, 0.0, 0.3), atol=1e-4)
+    assert c0.quat_xyzw == (0.0, 0.0, 0.0, 1.0)
+    for g in asset.geoms:
+        assert math.sqrt(sum(c * c for c in g.quat_xyzw)) == pytest.approx(1.0, abs=1e-12)
 
     # Disabling cylinder recognition falls back to exact convex hulls
     asset_no_cyl = export_mujoco(m, name="cyls", recognize_cylinders=False)
@@ -129,9 +152,12 @@ def test_csg_cut_preserves_hollow_cavity():
     m.cut(box(-0.35, 0.35, 0.1, 0.7, -0.2, 0.35), role="slate")
 
     asset = export_mujoco(m, name="hollow", up="z")
-    # Hollow box decomposes into 5 clean analytic wall boxes (left, right, bottom, top, back)
+    # Hollow box decomposes into 5 clean analytic wall boxes (left, right, bottom, top, back), all axis-aligned
     assert asset.counts["box"] == 5
     assert asset.counts["hull"] == 0
+    for g in asset.geoms:
+        assert isinstance(g, MujocoBox)
+        assert g.quat_xyzw == (0.0, 0.0, 0.0, 1.0)
 
     # Center of the carved cavity (jig (0, 0.4, 0.1) -> Z-up (0, 0.1, 0.4)) must NOT be inside any geom
     cavity_pt = np.array([0.0, 0.1, 0.4])
@@ -236,6 +262,10 @@ def test_json_roundtrip_and_digest_determinism(tmp_path: Path):
     a1 = export_mujoco(m, name=resolved)
     a2 = export_mujoco(m, name=resolved)
     assert a1.digest == a2.digest
+    for g in a1.geoms:
+        assert math.sqrt(sum(c * c for c in g.quat_xyzw)) == pytest.approx(1.0, abs=1e-12)
+        if isinstance(g, MujocoBox):
+            assert g.quat_xyzw == (0.0, 0.0, 0.0, 1.0)
 
     jpath = tmp_path / "cabinet.mujoco.json"
     nbytes = write_mujoco_json(jpath, a1)

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import math
+from typing import Any
 
 import numpy as np
 
@@ -12,7 +14,7 @@ BIG = _plane.BIG
 AXES = {"x": (0, 1, 2), "y": (1, 0, 2), "z": (2, 0, 1)}
 
 
-def plane(n, d, strict=True, smooth=None):
+def plane(n: Any, d: float, strict: bool = True, smooth: Any = None) -> tuple[np.ndarray, float, bool, Any]:
     """Create a normalized half-space plane `(unit_normal, offset, strict, smooth)`."""
     n = np.asarray(n, float)
     k = float(np.linalg.norm(n))
@@ -187,26 +189,26 @@ def clip_shape(shape, n, d, *, strict: bool = False) -> Shape | None:
 class Shape:
     """A solid represented as a union of convex half-space polyhedra (`parts`)."""
 
-    def __init__(self, parts):
+    def __init__(self, parts: list[list[tuple[Any, ...]]]) -> None:
         self.parts = parts
 
     __array_ufunc__ = None
 
-    def contains(self, points, *, tol: float = 1e-9) -> np.ndarray:
+    def contains(self, points: Any, *, tol: float = 1e-9) -> np.ndarray:
         """Test whether `(..., 3)` points lie inside this half-space solid."""
         return contains(self.parts, points, tol=tol)
 
-    def clip(self, n, d, *, strict: bool = False) -> Shape | None:
+    def clip(self, n: Any, d: float, *, strict: bool = False) -> Shape | None:
         """Return the portion where `n @ p <= d` (`< d` if `strict=True`), pruning redundant planes, or `None` if empty."""
         kept = _clip_parts(self.parts, n, d, strict=strict)
         return Shape(kept) if kept else None
 
-    def __and__(self, o):
+    def __and__(self, o: object) -> Shape:
         if not isinstance(o, Shape):
             return NotImplemented
         return Shape([a + b for a in self.parts for b in o.parts])
 
-    def __or__(self, o):
+    def __or__(self, o: object) -> Shape:
         if not isinstance(o, Shape):
             return NotImplemented
         return Shape(self.parts + o.parts)
@@ -527,7 +529,7 @@ def _hull_points_array(pts) -> np.ndarray:
     return np.ascontiguousarray(arr + 0.0, dtype=np.float64)
 
 
-def hull_parts(pts):
+def hull_parts(pts: Any) -> list[list[tuple[Any, ...]]]:
     """Convex hull of 3D points as one convex part (list of canonical half-space planes)."""
     arr = _hull_points_array(pts)
     key = (arr.shape, arr.tobytes())
@@ -937,7 +939,7 @@ def _hull(pts):
     return out
 
 
-def moved(parts, at, half_turn=False):
+def moved(parts: Sequence[Sequence[tuple[Any, ...]]], at: Any, half_turn: bool = False) -> list[list[tuple[Any, ...]]]:
     """Move convex parts by `at`, optionally turning 180° around Y first."""
     out = []
     at_v = np.asarray(at, float)

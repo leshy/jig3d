@@ -6,13 +6,19 @@ One argument order: what, how big (across, up, out), how many sides; then finish
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import inspect
 from itertools import permutations
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from . import _places, _plane
 from .solid import Shape, box_shape, hull_parts, plane
+
+if TYPE_CHECKING:
+    from ._features import Part
+    from ._places import Face, Frame
 
 NM = 9  # decimals planes are rounded to (1 nm)
 PROBE = 1e-4  # metres off an edge where `chamfer` tests convexity
@@ -143,32 +149,37 @@ def _clipped(pts, d):
 class Outline:
     """A closed 2D outline (u across, v up), counter-clockwise."""
 
-    def __init__(self, pts, pieces=None, band=None):
-        pts = [(float(u), float(v)) for u, v in pts]
-        if pieces is None and _area(pts) < 0:
-            pts = pts[::-1]
-        self.pts, self.loop = pts, pieces is None
+    def __init__(
+        self,
+        pts: Sequence[Sequence[float]],
+        pieces: list[list[int]] | None = None,
+        band: tuple[Outline, float] | None = None,
+    ) -> None:
+        pts_clean = [(float(u), float(v)) for u, v in pts]
+        if pieces is None and _area(pts_clean) < 0:
+            pts_clean = pts_clean[::-1]
+        self.pts, self.loop = pts_clean, pieces is None
         self._pieces = pieces
         self._band = band
 
-    def pieces(self):
+    def pieces(self) -> list[list[int]]:
         if self._pieces is None:
             self._pieces = _pieces(self.pts)
         return self._pieces
 
-    def convex(self):
+    def convex(self) -> list[list[tuple[float, float]]]:
         if not self.loop:
             return [[self.pts[i] for i in q] for q in self.pieces()]
         return _bisected(self.pts)
 
-    def at(self, u, v):
+    def at(self, u: float, v: float) -> Outline:
         """The same outline moved by `(u, v)`."""
         band = (self._band[0].at(u, v), self._band[1]) if self._band is not None else None
         out = Outline([(a + u, b + v) for a, b in self.pts], self._pieces, band)
         out.loop = self.loop
         return out
 
-    def inset(self, d):
+    def inset(self, d: float) -> Outline:
         """Every edge moved `d` inward (outward if negative), corners mitred."""
         if d == 0:
             return self
@@ -190,7 +201,7 @@ class Outline:
                 raise ValueError(f"inset({d}): deeper than edge {k} is long; inset less or cut smaller corners")
         return Outline(out)
 
-    def band(self, w):
+    def band(self, w: float) -> Outline:
         """The strip of width `w` between the outline and its inset."""
         w = float(w)
         if w <= 0:
@@ -285,28 +296,35 @@ def _part(planes):
 class Solid(Shape):
     """Composable half-space solid supporting `.chamfer`, `.corner`, `.move`, `.turn`, `.mirror`, `.on`, `.into`, `.face`, `.faces`, `&`, `|`."""
 
-    def __init__(self, parts, R=None, world=False, finish=()):
+    def __init__(
+        self,
+        parts: list[list[tuple[Any, ...]]],
+        R: Any = None,
+        world: bool = False,
+        finish: Sequence[tuple[Any, ...]] = (),
+    ) -> None:
         super().__init__(parts)
         self.R = np.eye(3) if R is None else np.asarray(R, float)
         self.world = world
         self.finish = tuple(finish)
+        self.part: Part | None = None
 
-    def _keep(self, parts, finish=()):
+    def _keep(self, parts: list[list[tuple[Any, ...]]], finish: Sequence[tuple[Any, ...]] = ()) -> Solid:
         return Solid(parts, self.R, self.world, self.finish + tuple(finish))
 
-    def clip(self, n, d, *, strict: bool = False) -> Solid | None:
+    def clip(self, n: Any, d: float, *, strict: bool = False) -> Solid | None:
         """Return the portion where `n @ p <= d` (`< d` if `strict=True`), pruning redundant planes, or `None` if empty."""
         from .solid import _clip_parts
 
         kept = _clip_parts(self.parts, n, d, strict=strict)
         return self._keep(kept) if kept else None
 
-    def __and__(self, o):
+    def __and__(self, o: object) -> Solid:
         if not isinstance(o, Shape):
             return NotImplemented
         return self._keep([q for a in self.parts for b in o.parts for q in [_part(list(a) + list(b))] if _plane._faces(q)])
 
-    def __or__(self, o):
+    def __or__(self, o: object) -> Solid:
         if not isinstance(o, Shape):
             return NotImplemented
         return Solid(
@@ -316,7 +334,7 @@ class Solid(Shape):
             self.finish + getattr(o, "finish", ()),
         )
 
-    def _xf(self, R, t, world=None):
+    def _xf(self, R: Any, t: Any, world: bool | None = None) -> Solid:
         finish = [pl[:2] for q in _places.xf_parts([[(n, d, True, None) for n, d in self.finish]], R, t) for pl in q]
         return Solid(
             _places.xf_parts(self.parts, R, t),
@@ -325,11 +343,11 @@ class Solid(Shape):
             finish,
         )
 
-    def move(self, x=0.0, y=0.0, z=0.0):
+    def move(self, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> Solid:
         """Translate by `(x, y, z)`."""
         return self._xf(np.eye(3), (x, y, z))
 
-    def turn(self, axis, deg, about=(0, 0, 0)):
+    def turn(self, axis: str, deg: float, about: Sequence[float] | np.ndarray = (0.0, 0.0, 0.0)) -> Solid:
         """Rotate `deg` degrees (right-handed) about `axis` (`'x'`, `'y'`, `'z'`) through `about`."""
         c, s, k = np.cos(np.radians(deg)), np.sin(np.radians(deg)), "xyz".index(axis)
         R = np.eye(3)
@@ -338,28 +356,34 @@ class Solid(Shape):
         about_v = np.asarray(about, float)
         return self._xf(R, about_v - R @ about_v)
 
-    def mirror(self, axis):
+    def mirror(self, axis: str) -> Solid:
         """Mirror across the plane through the origin perpendicular to `axis`."""
         R = np.eye(3)
         R["xyz".index(axis)] *= -1
         return self._xf(R, (0, 0, 0))
 
-    def on(self, place, sink=0.0, lift=0.0):
+    def on(self, place: Frame | Sequence[Any], sink: float = 0.0, lift: float = 0.0) -> Solid:
         """Stand seat (`z = 0`) on `place` (Face, Frame, or list); `sink` into or `lift` off it."""
         return self._placed(place, lift - sink, 1.0)
 
-    def into(self, place, lift=0.0):
+    def into(self, place: Frame | Sequence[Any], lift: float = 0.0) -> Solid:
         """Orient as a cutter directed into `place` (`lift` starts it slightly outside)."""
         return self._placed(place, lift, -1.0)
 
-    def _placed(self, place, off, zs):
+    def _placed(self, place: Frame | Sequence[Any], off: float, zs: float) -> Solid:
         copies = [self._xf(f.R @ np.diag([1.0, 1.0, zs]), f.origin + off * f.z, f.world) for f in _places.flatten(place)]
         out = copies[0]
         for c in copies[1:]:
             out = out | c
         return out
 
-    def faces(self, word=None, by=None, flat=False, islands=False):
+    def faces(
+        self,
+        word: str | None = None,
+        by: str | None = None,
+        flat: bool = False,
+        islands: bool = False,
+    ) -> list[Face]:
         """Return matching faces (`'front'`, `'out'`, `'top&out'`, ...), sorted by `by` axis or descending area."""
         got = _places.faces_of(self, getattr(self, "part", None), islands=islands)
         if word is not None:
@@ -370,7 +394,7 @@ class Solid(Shape):
             return sorted(got, key=lambda f: f.origin["xyz".index(by)])
         return sorted(got, key=lambda f: -f.area)
 
-    def face(self, word, flat=False):
+    def face(self, word: str, flat: bool = False) -> Face:
         """Pick one face by semantic `word`; returns largest if >= 2x next, else raises with available faces."""
         got = self.faces(word, flat=flat)
         if len(got) > 1 and got[0].area >= 2 * got[1].area:
@@ -402,7 +426,7 @@ class Solid(Shape):
                         out.append((i, q[ka], q[kb], mid))
         return out
 
-    def chamfer(self, b, where="shown"):
+    def chamfer(self, b: float | tuple[float, float], where: str = "shown") -> Solid:
         """Cut picked convex edges flat: `b` back along both faces, or `(a, b)` for `'face1&face2'`."""
         a, b = (b, b) if isinstance(b, (int, float)) else b
         words = where.split("&")
@@ -423,7 +447,7 @@ class Solid(Shape):
             raise ValueError(f"chamfer({where!r}): no such edge; available: {', '.join(sorted(seen))}")
         return self._cut(cuts)
 
-    def corner(self, d, where):
+    def corner(self, d: float, where: str) -> Solid:
         """Cut the 3-face corner `'face1&face2&face3'` flat, `d` back along each edge."""
         words = where.split("&")
         if len(words) != 3:

@@ -11,8 +11,10 @@ Pure NumPy control-cage engine:
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 import inspect
 import math
+from typing import Any
 
 import numpy as np
 
@@ -56,7 +58,14 @@ def _vertex_normals(verts: np.ndarray, faces) -> np.ndarray:
 class QuadCage:
     """Immutable low-poly quad/n-gon control cage with face tags, sharp creases, and per-face materials."""
 
-    def __init__(self, verts, quads, tags=None, creases=None, face_materials=None):
+    def __init__(
+        self,
+        verts: Any,
+        quads: Sequence[Sequence[int]],
+        tags: Sequence[str] | None = None,
+        creases: Iterable[tuple[int, int]] | None = None,
+        face_materials: Sequence[Any] | None = None,
+    ) -> None:
         self.verts = np.asarray(verts, dtype=np.float64).reshape(-1, 3).copy()
         self.quads = tuple(tuple(int(i) for i in f) for f in quads)
         nf = len(self.quads)

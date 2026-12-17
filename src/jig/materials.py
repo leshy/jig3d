@@ -482,5 +482,5 @@ class Palette:
         rows = [(0, 0, 0)] + [m.rgb for m in self._materials[1:] if m is not None]
         return np.array(rows, dtype=np.uint8)
 
-    def items(self):
+    def items(self) -> Any:
         return self._by_name.items()

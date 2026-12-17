@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+from typing import Any
 
 import numpy as np
 
@@ -144,7 +145,7 @@ def _faces_at(planes, extent, center=None, check_clip=False):
     return (out if len(out) >= 4 else []), clipped
 
 
-def _faces_bounded(planes):
+def _faces_bounded(planes: Any) -> tuple[list[tuple[int, list[tuple[float, float, float]]]], bool]:
     """Compute faces of a convex part without artificial clipping when bounded.
 
     Returns `(faces, is_bounded)`. Unbounded plane sets return `(faces_at_BIG, False)`.
@@ -183,7 +184,12 @@ def _far_planes(half_extent=BIG / 2):
     ]
 
 
-def bounds(parts_list, fallback_half=BIG / 2, *, clip_box=None):
+def bounds(
+    parts_list: Any,
+    fallback_half: float = BIG / 2,
+    *,
+    clip_box: tuple[Any, Any] | None = None,
+) -> tuple[np.ndarray, np.ndarray] | None:
     """Return `(lo, hi)` float64 arrays enclosing `parts_list` (or a `Shape`/`Solid`/`PlacedPut`), or `None` if empty.
 
     When `clip_box=(lo, hi)` is given, each convex part is intersected with that axis-aligned box before
@@ -254,7 +260,7 @@ def _work_dtype(lo, hi):
     return np.float32 if max(max(abs(float(a)), abs(float(b))) for a, b in zip(lo, hi)) <= 16.0 else np.float64
 
 
-def solid_bounds(parts):
+def solid_bounds(parts: Any) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
     """Return `(lo, hi)` enclosing `parts` with margin, preserving `(-BIG/2, BIG/2)` for small solids."""
     raw = parts.parts if hasattr(parts, "parts") else parts
     half = BIG / 2
@@ -266,10 +272,13 @@ def solid_bounds(parts):
         return (-half, -half, -half), (half, half, half)
     span = max(float(hi[i] - lo[i]) for i in range(3))
     pad = max(1.0, 0.01 * span)
-    return tuple(float(lo[i]) - pad for i in range(3)), tuple(float(hi[i]) + pad for i in range(3))
+    return (
+        (float(lo[0]) - pad, float(lo[1]) - pad, float(lo[2]) - pad),
+        (float(hi[0]) + pad, float(hi[1]) + pad, float(hi[2]) + pad),
+    )
 
 
-def mesh_solid(parts):
+def mesh_solid(parts: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Mesh a standalone solid (`Shape`/`Solid`/`PlacedPut` or raw `parts`) with auto-sized bounds."""
     raw = parts.parts if hasattr(parts, "parts") else parts
     lo, hi = solid_bounds(raw)

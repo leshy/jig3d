@@ -9,7 +9,9 @@ welding and gives exact per-line triangle cost plus flush/overhang/coplanar diag
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Sequence
 import os
+from typing import Any
 
 import numpy as np
 
@@ -27,7 +29,7 @@ class Mesh:
 
     PROUD: float = PROUD
 
-    def __init__(self, lo, hi, palette: Palette | None = None):
+    def __init__(self, lo: Any, hi: Any, palette: Palette | None = None) -> None:
         self.lo = np.asarray(lo, float) - PROUD
         self.hi = np.asarray(hi, float) + PROUD
         self.puts: list[tuple] = []
@@ -35,7 +37,7 @@ class Mesh:
         self.palette: Palette = palette if palette is not None else Palette()
         self.cut_of: dict[int, frozenset[int]] = {}
 
-    def put(self, parts, paint):
+    def put(self, parts: Any, paint: Any) -> None:
         self.puts.append((parts, paint))
 
     def digest(self) -> str:
@@ -44,7 +46,7 @@ class Mesh:
             extra.append(([], repr(sorted((c, sorted(ts)) for c, ts in self.cut_of.items()))))
         return _plane.digest(self.puts + extra, self.lo, self.hi)
 
-    def mesh(self, dtype=np.float32):
+    def mesh(self, dtype: Any = np.float32) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         return _plane.mesh(self.puts, self.lo, self.hi, palette=self.palette, cut_of=self.cut_of or None, dtype=dtype)
 
 
@@ -135,7 +137,7 @@ class Laid(Mesh):
             extra.append(([], repr(sorted((c, sorted(ts)) for c, ts in self.cut_of.items()))))
         return _plane.digest(self.puts + extra, self.lo, self.hi)
 
-    def plan(self):
+    def plan(self) -> tuple[list[Any], dict[int, list[int]]]:
         key = self._state_key()
         if getattr(self, "_plan_cache_key", None) == key:
             return self._plan_cache
@@ -243,7 +245,13 @@ class Laid(Mesh):
             {j: a for j, a in warn_out.items() if a > AREA},
         )
 
-    def shells(self, without=(), planned=None, only=None, memo=None):
+    def shells(
+        self,
+        without: Sequence[tuple[int, int]] = (),
+        planned: tuple[list[Any], dict[int, list[int]]] | None = None,
+        only: Sequence[int] | None = None,
+        memo: dict[Any, Any] | None = None,
+    ) -> list[Any]:
         use_cache = not without and only is None and memo is None
         key = self._state_key() if use_cache else None
         if use_cache and getattr(self, "_shells_cache_key", None) == key:
@@ -287,7 +295,7 @@ class Laid(Mesh):
             self._shells_cache_key = self._state_key()
         return out
 
-    def mesh(self, dtype=np.float32):
+    def mesh(self, dtype: Any = np.float32) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         pos, nor, pnt, tri, base = [], [], [], [], 0
         for _, (p, n, q, t), *_ in self.shells():
             if not len(t):
