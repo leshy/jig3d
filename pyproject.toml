@@ -30,6 +30,9 @@ dependencies = [
 Repository = "https://github.com/leshy/jig3d"
 
 [project.optional-dependencies]
+mujoco = [
+    "mujoco>=3.2",
+]
 dev = [
     "pytest>=8.0",
 ]

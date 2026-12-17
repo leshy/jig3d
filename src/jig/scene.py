@@ -130,6 +130,7 @@ class Model(Features):
         self.pinned: tuple | None = None
         self.triangles: int | None = None  # optional budget
         self.hinges: dict = {}
+        self.pose_specs: dict[str, dict] = {}
         self._poses: list[tuple] = []  # (name, part_xf, pt_xf, R, t)
         self._mesh_epoch: int = 0
         self._mesh_cache: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
@@ -246,6 +247,18 @@ class Model(Features):
         R0, t0 = transforms[0]
         for name, hinge in child.hinges.items():
             self.hinges[name] = None if hinge is None else tuple(R0 @ np.asarray(v, float) + t0 for v in hinge)
+        for name, spec in child.pose_specs.items():
+            if spec["kind"] == "hinge":
+                self.pose_specs[name] = {
+                    **spec,
+                    "pos": (R0 @ np.asarray(spec["pos"], float) + t0).tolist(),
+                    "axis": (R0 @ np.asarray(spec["axis"], float)).tolist(),
+                }
+            else:
+                self.pose_specs[name] = {
+                    **spec,
+                    "axis": (R0 @ np.asarray(spec["axis"], float)).tolist(),
+                }
 
         for name, v, fits, on in child.points:
             v_arr = np.asarray(v, float)
@@ -269,11 +282,34 @@ class Model(Features):
         """Articulate everything inside around a hinge line `(a, b)` or along a `slide` vector at parameter `at` in 0..1."""
         self.hinges[name] = None if slide is not None else tuple(np.asarray(v, float) for v in hinge)
         if slide is not None:
-            t = np.asarray(slide, float) * at
+            slide_v = np.asarray(slide, float)
+            slide_len = float(np.linalg.norm(slide_v))
+            axis = (slide_v / slide_len) if slide_len > 1e-12 else np.array([0.0, 0.0, 1.0])
+            self.pose_specs[name] = {
+                "kind": "slide",
+                "pos": [0.0, 0.0, 0.0],
+                "axis": axis.tolist(),
+                "range": [0.0, slide_len],
+                "at": float(at),
+                "ref": float(slide_len * at),
+            }
+            t = slide_v * at
             R = np.eye(3)
         else:
             a, b = (np.asarray(v, float) for v in hinge)
-            R = _rotation(b - a, math.radians(turn[0] + (turn[1] - turn[0]) * at))
+            axis_raw = b - a
+            axis_len = float(np.linalg.norm(axis_raw))
+            axis = (axis_raw / axis_len) if axis_len > 1e-12 else np.array([0.0, 1.0, 0.0])
+            ref_deg = float(turn[0] + (turn[1] - turn[0]) * at)
+            self.pose_specs[name] = {
+                "kind": "hinge",
+                "pos": a.tolist(),
+                "axis": axis.tolist(),
+                "range": [float(turn[0]), float(turn[1])],
+                "at": float(at),
+                "ref": ref_deg,
+            }
+            R = _rotation(axis_raw, math.radians(ref_deg))
             t = a - R @ a
         self._poses.append((name, lambda parts: _rigid(parts, R, t), lambda v: R @ np.asarray(v, float) + t, R, t))
         try:

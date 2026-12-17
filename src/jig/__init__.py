@@ -14,6 +14,19 @@ from ._plane import bounds, digest, mesh, mesh_solid
 from .glb import bounds_of_gltf, extract_slots, pack_glb, read_glb_parts, write_glb
 from .materials import BUILTIN_MATERIALS, THEMES, Material, Palette, load_palette_overrides
 from .metrics import measure, measure_file
+from .mujoco import (
+    MujocoAsset,
+    MujocoBox,
+    MujocoCylinder,
+    MujocoGeom,
+    MujocoHull,
+    MujocoJoint,
+    MujocoSlot,
+    export_mujoco,
+    to_mjspec,
+    write_mjcf,
+    write_mujoco_json,
+)
 from .scene import Model, PlacedPut, load_script, run_script, script_variants
 from .sculpt import QuadCage, project_cage
 from .solid import (
@@ -138,6 +151,18 @@ __all__ = [
     "read_glb_parts",
     "extract_slots",
     "bounds_of_gltf",
+    # MuJoCo & analytic-primitive export
+    "MujocoAsset",
+    "MujocoBox",
+    "MujocoCylinder",
+    "MujocoGeom",
+    "MujocoHull",
+    "MujocoJoint",
+    "MujocoSlot",
+    "export_mujoco",
+    "to_mjspec",
+    "write_mjcf",
+    "write_mujoco_json",
     # Measurement
     "tris",
     "volume",

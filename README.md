@@ -1,6 +1,6 @@
 # jig3d
 
-Procedural 3D modelling in short Python scripts, built for AI agents. Hard-surface CSG and Catmull-Clark SubD in one API, compiled to deterministic multi-material PBR **glTF 2.0 (`.glb`)**, with multi-angle contact sheets rendered in seconds. No Blender, no GUI.
+Procedural 3D modelling in short Python scripts, built for AI agents. Hard-surface CSG and Catmull-Clark SubD in one backend-neutral API, compiled to deterministic multi-material PBR **glTF 2.0 (`.glb`)** or **MuJoCo MJCF (`.xml`) / analytic primitives (`.mujoco.json`)**, with multi-angle contact sheets rendered in seconds. No Blender, no GUI.
 
 - **CAD + SubD**: `extrude`, `loft`, `lathe`, `sweep`, `.chamfer`, `p.cut`, `p.inset`, `p.slots` alongside creased `QuadCage` sculpting.
 - **Semantic placement**: `bezel.on(shell.face("front"))`, `with p.mirror("x")`, no hand-computed offsets.
@@ -9,7 +9,7 @@ Procedural 3D modelling in short Python scripts, built for AI agents. Hard-surfa
 
 ## Install
 
-`pip install jig3d` (or `uv add jig3d`). Rendering needs [`f3d`](https://f3d.app).
+`pip install jig3d` (or `uv add jig3d`, optionally `pip install 'jig3d[mujoco]'` for direct `MjSpec` compilation). Rendering needs [`f3d`](https://f3d.app).
 
 From source: Python 3.12+, [`uv`](https://docs.astral.sh/uv/), and [`f3d`](https://f3d.app) for rendering.
 
@@ -28,6 +28,8 @@ uv run jig view my_model.py -o out/my_model.png         # render contact sheet
 uv run jig describe my_model.py                         # faces, slots, warnings
 uv run jig cost my_model.py                             # per-line triangle cost
 uv run jig build my_model.py -o out/my_model.glb        # final .glb
+uv run jig build my_model.py --format mjcf --floor      # MuJoCo MJCF .xml (analytic boxes/cyls + convex hulls)
+uv run jig build my_model.py --format mujoco-json       # pure-JSON primitive spec (no mujoco dep)
 ```
 
 See [`examples/`](examples) for complete models. Each image below is the `jig view` contact sheet for one example.
@@ -43,6 +45,18 @@ See [`examples/`](examples) for complete models. Each image below is the `jig vi
 [`wall_intercom.py`](examples/wall_intercom.py): hard-surface panel, screen, speaker grille, keys
 
 ![wall_intercom](https://raw.githubusercontent.com/leshy/jig3d/main/docs/img/wall_intercom.png)
+
+[`workshop_cabinet.py`](examples/workshop_cabinet.py): backend-agnostic cabinet with tubular legs, hollow `p.cut()` carcass, chamfered worktop, named `p.slot()` frames, and `with p.pose(...)` hinged door + sliding drawer — shown below compiled directly to MuJoCo MJCF (`workshop_cabinet` closed vs `workshop_cabinet_open` variant)
+
+![workshop_cabinet_mujoco](https://raw.githubusercontent.com/leshy/jig3d/main/docs/img/workshop_cabinet_mujoco.png)
+
+## MuJoCo & Analytic-Primitive Export
+
+Every `jig` script is backend-agnostic — the same `def model(p):` exports to **glTF `.glb`** (`--format glb`), **MuJoCo MJCF `.xml`** (`--format mjcf`), or **pure JSON** (`--format mujoco-json`) with zero hard `mujoco` dependency:
+
+- **Pre-triangulation primitive extraction:** reads convex half-space parts directly, subtracts `p.cut()` cavities in half-space form, recognizes exact analytic `MujocoBox` and `MujocoCylinder` primitives, and emits exact per-part `MujocoHull` convex vertex clouds (or tight oriented boxes via `--box-fallback`).
+- **Articulation & posed states:** `with p.pose("door", hinge=..., turn=(0, -105), at=...)` and `slide=...` export live `<joint type="hinge|slide">` DOFs with `at` setting the joint's initial `ref` pose (so closed/open `VARIANTS` work identically in `.glb` and MuJoCo). Pass `--static` (or `articulated=False`) to bake any posed state as 0-DOF static geometry for fast large-scale scenes.
+- **Python API:** `asset = jig.export_mujoco(m, name="cabinet")` returns a deterministic `MujocoAsset` (`asset.to_mjcf()`, `asset.to_json()`, `jig.to_mjspec(asset)` with optional `pip install 'jig3d[mujoco]'`).
 
 ## Docs
 

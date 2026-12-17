@@ -10,6 +10,7 @@ import time
 
 from . import glb as glb_mod
 from . import metrics as metrics_mod
+from . import mujoco as mujoco_mod
 from . import render as render_mod
 from . import words as words_mod
 from .materials import DEFAULT_BY_NAME, THEMES
@@ -55,8 +56,41 @@ def cmd_build(args: argparse.Namespace) -> int:
     mod = load_script(script)
     variants = script_variants(mod, script.stem)
     targets = list(variants) if args.all else [args.variant or next(iter(variants))]
+    fmt = getattr(args, "format", "glb")
     for vname in targets:
         m, resolved, _ = run_script(script, variant=vname, palette=args.palette, laid=(False if args.welded else None))
+        if fmt in ("mjcf", "mujoco-json"):
+            asset = mujoco_mod.export_mujoco(
+                m,
+                name=resolved,
+                up=args.up,
+                box_fallback=args.box_fallback,
+            )
+            ext = ".xml" if fmt == "mjcf" else ".mujoco.json"
+            if args.out and len(targets) == 1:
+                out_path = Path(args.out)
+            else:
+                out_dir = Path(args.out) if args.out else Path("out")
+                out_path = out_dir / f"{resolved}{ext}"
+            if fmt == "mjcf":
+                nbytes = mujoco_mod.write_mjcf(
+                    out_path,
+                    asset,
+                    floor_plane=args.floor,
+                    articulated=not args.static,
+                )
+            else:
+                nbytes = mujoco_mod.write_mujoco_json(out_path, asset)
+            c = asset.counts
+            sx, sy, sz = asset.size
+            print(
+                f"ok  {out_path}  ({nbytes / 1024:.1f} KB, {c['total']} geoms "
+                f"[{c['box']} box, {c['cylinder']} cyl, {c['hull']} hull], "
+                f"{len(asset.slots)} slots, {len(asset.joints)} joints, {time.time() - t0:.2f}s)  "
+                f"size {sx:.3f}x{sy:.3f}x{sz:.3f}m  up={asset.up}  digest={asset.digest}"
+            )
+            continue
+
         mesh = m.build_mesh()
         pos, nor, pnt, tri = mesh
         export_mode = (
@@ -275,9 +309,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("build", help="Compile a .py model script into deterministic .glb file(s)")
+    p = sub.add_parser("build", help="Compile a .py model script into deterministic .glb, MJCF .xml, or MuJoCo JSON")
     p.add_argument("script", help="Path to model .py script")
-    p.add_argument("-o", "--out", help="Output .glb path (or directory with --all)")
+    p.add_argument("-o", "--out", help="Output file path (or directory with --all)")
+    p.add_argument(
+        "--format",
+        choices=("glb", "mjcf", "mujoco-json"),
+        default="glb",
+        help="Output format: glb (default), mjcf (MuJoCo XML), or mujoco-json (analytic primitive spec JSON)",
+    )
+    p.add_argument("--up", choices=("z", "y"), default="z", help="Up axis for MJCF/MuJoCo export (default: z)")
+    p.add_argument(
+        "--box-fallback",
+        action="store_true",
+        help="For MJCF/MuJoCo export, approximate non-box/cylinder hulls as tight oriented boxes",
+    )
+    p.add_argument("--floor", action="store_true", help="Include a ground plane in standalone MJCF output")
+    p.add_argument(
+        "--static",
+        action="store_true",
+        help="For MJCF export, bake posed sub-parts statically into the root body (emit zero joints)",
+    )
     p.add_argument("--variant", help="Variant name from VARIANTS/PIECES")
     p.add_argument("--all", action="store_true", help="Build all variants defined in the script")
     p.add_argument(

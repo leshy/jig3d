@@ -243,3 +243,17 @@ from jig import (
 - Implemented via deterministic, scale- and translation-invariant 3D Quickhull in pure Python + NumPy (no external dependencies).
 - Scales smoothly to 100–500+ point clouds (typically `< 20 ms` for 300-point clouds), handles small (~0.01 m) and station-scale (>100 m) off-origin coordinates, tolerates duplicate points, and deduplicates coplanar facets into canonical, deterministically ordered half-space planes `(n, d, strict, smooth)`.
 - Degenerate inputs (`< 4` unique points, wrong shape, non-finite values, coincident, collinear, or coplanar 2D clouds) raise `ValueError`.
+
+### MuJoCo & Analytic-Primitive Export (`jig.mujoco`)
+
+Every `jig.Model` is backend-agnostic and can be exported directly from its exact half-space CSG parts (before triangulation) with zero hard `mujoco` dependency:
+
+- `export_mujoco(model, *, name="model", up="z", recognize_cylinders=True, allow_hulls=True, box_fallback=False) -> MujocoAsset`:
+  - Applies exact half-space CSG subtraction (`p.cut`, `p.inset`) so cavities stay hollow.
+  - Recognizes exact oriented `MujocoBox` and regular `MujocoCylinder` primitives, emitting exact per-part `MujocoHull` convex vertex clouds for chamfered/sculpted parts (or tight oriented `MujocoBox`es when `box_fallback=True`).
+  - Converts Y-up (`+Y` up, `+Z` front) to right-handed MuJoCo Z-up (`+Z` up, `+Y` front) by default (`up="z"`), or keeps raw jig axes with `up="y"`.
+  - Exports `p.slot(...)` frames as `MujocoSlot` (`<site>`) and `with p.pose(...)` hinges/slides as `MujocoJoint` (`<joint>`).
+- `asset.to_mjcf(*, standalone=True, floor_plane=False, articulated=True) -> str` / `write_mjcf(path, asset, ...) -> int`: serialize to MJCF XML (pass `articulated=False` or CLI `--static` for zero-DOF static baking).
+- `asset.to_json()` / `MujocoAsset.from_json(text)` / `write_mujoco_json(path, asset) -> int`: deterministic JSON (`format: "jig.mujoco.v1"`) round-trip with `asset.digest`.
+- `to_mjspec(asset, *, standalone=True, floor_plane=False, articulated=True)` — lazily imports optional `mujoco` (`pip install 'jig3d[mujoco]'`) and returns a `mujoco.MjSpec`.
+- CLI: `jig build model.py --format glb|mjcf|mujoco-json [--up z|y] [--box-fallback] [--floor] [--static]`.
