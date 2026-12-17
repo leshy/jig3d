@@ -46,17 +46,27 @@ See [`examples/`](examples) for complete models. Each image below is the `jig vi
 
 ![wall_intercom](https://raw.githubusercontent.com/leshy/jig3d/main/docs/img/wall_intercom.png)
 
-[`workshop_cabinet.py`](examples/workshop_cabinet.py): backend-agnostic cabinet with tubular legs, hollow `p.cut()` carcass, chamfered worktop, named `p.slot()` frames, and `with p.pose(...)` hinged door + sliding drawer — shown below compiled directly to MuJoCo MJCF (`workshop_cabinet` closed vs `workshop_cabinet_open` variant)
+## Backends
 
-![workshop_cabinet_mujoco](https://raw.githubusercontent.com/leshy/jig3d/main/docs/img/workshop_cabinet_mujoco.png)
+Every `jig` script defines one backend-neutral `def model(p):` scene (half-space CSG parts, `p.cut()` cavities, SubD cages, named `p.slot()` frames, and `p.pose()` transforms). Choose the output format at build time with `--format`:
 
-## MuJoCo & Analytic-Primitive Export
+- **glTF 2.0 (`--format glb`, default):** Triangulates the model into a deterministic multi-material PBR mesh for `f3d`, web viewers, and game engines. `with p.pose(..., at=...)` bakes the posed state directly into the mesh.
+- **MuJoCo (`--format mjcf` / `--format mujoco-json`):** Works with zero `mujoco` dependency; `pip install 'jig3d[mujoco]'` adds `jig.to_mjspec(asset)` for direct Python compilation.
 
-Every `jig` script is backend-agnostic — the same `def model(p):` exports to **glTF `.glb`** (`--format glb`), **MuJoCo MJCF `.xml`** (`--format mjcf`), or **pure JSON** (`--format mujoco-json`) with zero hard `mujoco` dependency:
+### Articulation in MuJoCo
 
-- **Pre-triangulation primitive extraction:** reads convex half-space parts directly, subtracts `p.cut()` cavities in half-space form, recognizes exact analytic `MujocoBox` and `MujocoCylinder` primitives, and emits exact per-part `MujocoHull` convex vertex clouds (or tight oriented boxes via `--box-fallback`).
-- **Articulation & posed states:** `with p.pose("door", hinge=..., turn=(0, -105), at=...)` and `slide=...` export live `<joint type="hinge|slide">` DOFs with `at` setting the joint's initial `ref` pose (so closed/open `VARIANTS` work identically in `.glb` and MuJoCo). Pass `--static` (or `articulated=False`) to bake any posed state as 0-DOF static geometry for fast large-scale scenes.
-- **Python API:** `asset = jig.export_mujoco(m, name="cabinet")` returns a deterministic `MujocoAsset` (`asset.to_mjcf()`, `asset.to_json()`, `jig.to_mjspec(asset)` with optional `pip install 'jig3d[mujoco]'`).
+Any `with p.pose(...)` block (`hinge=` or `slide=`) compiles into a live MuJoCo `<joint type="hinge|slide">` child body with limits, where `at` sets the joint's initial `ref` pose (so closed/open `VARIANTS` work in both `.glb` and MuJoCo). 
+Pass `--static` (or `articulated=False`) to bake any posed state as 0-DOF static geometry for fast large-scale scenes.
+
+Both renders below are built from the same [`examples/workshop_cabinet.py`](examples/workshop_cabinet.py) script (tubular legs, hollow carcass, chamfered worktop, hinged door, and sliding drawer):
+
+**glTF 2.0 (`.glb`)** via `jig view`:
+
+![workshop_cabinet glb](https://raw.githubusercontent.com/leshy/jig3d/main/docs/img/workshop_cabinet.png)
+
+**MuJoCo MJCF (`.xml`)** compiled directly from `jig.export_mujoco()` (closed vs articulated open pose):
+
+![workshop_cabinet mujoco](https://raw.githubusercontent.com/leshy/jig3d/main/docs/img/workshop_cabinet_mujoco.png)
 
 ## Docs
 
